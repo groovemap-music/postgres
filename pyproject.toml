@@ -1,7 +1,7 @@
 [project]
 name = "groovemap-postgres"
-version = "18.7.0"
-description = "GrooveMap's PostgreSQL image: official postgres:18-alpine plus pgvector"
+version = "19.0.0"
+description = "GrooveMap's PostgreSQL image: official postgres:19-alpine plus pgvector"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.14"

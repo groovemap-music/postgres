@@ -1,5 +1,15 @@
 # Changelog
 
+## v19.0.0
+
+- PostgreSQL 19: base moved to postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  (PostgreSQL 19.0, Alpine 3.24), from postgres:18-alpine. pgvector v0.8.7 unchanged (its CI covers
+  PostgreSQL 19), still built with the base's clang-21. The unreleased 18.7.0 base bump is superseded.
+- A major move: an existing data directory needs `pg_upgrade`, not an image swap. The collation proof
+  now carries a PostgreSQL 18 directory over with pg_upgrade (copy mode, on Alpine with the old
+  image's binaries) and checks text order, amcheck and, from the released v18.6.1 image, pgvector rows
+  and HNSW results: all unchanged, so no REINDEX is needed.
+
 ## v18.6.1
 
 - Base image bumped to postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395

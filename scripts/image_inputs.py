@@ -1,6 +1,6 @@
 """Read, check and record the pinned inputs of the GrooveMap PostgreSQL image.
 
-The Dockerfile is this repository's lock file: it pins the official postgres:18-alpine base by
+The Dockerfile is this repository's lock file: it pins the official postgres:19-alpine base by
 manifest digest and pgvector by release tag and commit. `check` refuses a Dockerfile that loosens
 any of those pins; `release` writes the release evidence the reusable release workflow attests
 (the inputs record, a third-party notice, a CycloneDX SBOM and SHA256SUMS) from the same values.
@@ -23,10 +23,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The base must stay the official Alpine (musl) PostgreSQL 18 image: GrooveMap databases use the libc
-# collation provider with en_US.UTF-8, and a glibc base would reorder every text index.
+# The base must stay the official Alpine (musl) PostgreSQL image of the supported major: GrooveMap
+# databases use the libc collation provider with en_US.UTF-8, and a glibc base would reorder every
+# text index. A new major is a migration (pg_upgrade, proven by scripts/collation-proof.sh), so it
+# moves here deliberately, never by a Dependabot bump.
 BASE_REPOSITORY = "postgres"
-BASE_TAG = re.compile(r"18(?:\.\d+)?-alpine(?:3\.\d+)?")
+POSTGRES_MAJOR = "19"
+BASE_TAG = re.compile(rf"{POSTGRES_MAJOR}(?:\.\d+)?-alpine(?:3\.\d+)?")
+# A released base of any major: what a collation proof starts from when the major moves.
+ANY_BASE_TAG = re.compile(r"\d+(?:\.\d+)?-alpine(?:3\.\d+)?")
 FROM_LINE = re.compile(r"^FROM\s+(?P<repository>[^\s:@]+):(?P<tag>[^\s@]+)@sha256:(?P<digest>[0-9a-f]{64})\s*$", re.MULTILINE)
 ARG_LINE = re.compile(r"^ARG\s+(?P<name>[A-Z_]+)=(?P<value>\S+)\s*$", re.MULTILINE)
 PGVECTOR_TAG = re.compile(r"v\d+\.\d+\.\d+")
@@ -47,15 +52,21 @@ class ImageInputs:
         return f"{self.base_repository}:{self.base_tag}@sha256:{self.base_digest}"
 
 
-def parse(dockerfile: str) -> ImageInputs:
-    """The pinned inputs, or an AssertionError naming the first missing or loosened pin."""
+def parse(dockerfile: str, *, any_major: bool = False) -> ImageInputs:
+    """The pinned inputs, or an AssertionError naming the first missing or loosened pin.
+
+    any_major accepts an Alpine base of another PostgreSQL major: a released Dockerfile read as a
+    collation-proof baseline, never the Dockerfile being checked.
+    """
     froms = list(FROM_LINE.finditer(dockerfile))
     stages = re.findall(r"^FROM\s", dockerfile, re.MULTILINE)
     assert len(stages) == 1, f"the image is one stage FROM the official base; found {len(stages)} FROM lines"
     assert froms, "FROM must pin repository:tag@sha256:<digest>"
     base = froms[0]
     assert base["repository"] == BASE_REPOSITORY, f"the base must be the official {BASE_REPOSITORY} image, not {base['repository']}"
-    assert BASE_TAG.fullmatch(base["tag"]), f"the base tag must be PostgreSQL 18 on Alpine (musl), not {base['tag']}"
+    assert (ANY_BASE_TAG if any_major else BASE_TAG).fullmatch(base["tag"]), (
+        f"the base tag must be PostgreSQL {POSTGRES_MAJOR} on Alpine (musl), not {base['tag']}"
+    )
     args = {match["name"]: match["value"] for match in ARG_LINE.finditer(dockerfile)}
     version = args.get("PGVECTOR_VERSION", "")
     commit = args.get("PGVECTOR_COMMIT", "")
@@ -86,7 +97,7 @@ def check(root: Path = ROOT) -> ImageInputs:
 
 
 def postgres_version(version: str) -> str:
-    """The PostgreSQL major.minor a release version carries: v18.6.0 -> 18.6."""
+    """The PostgreSQL major.minor a release version carries: v19.0.0 -> 19.0."""
     match = VERSION.fullmatch(version)
     assert match, f"a release version is vMAJOR.MINOR.REVISION, with MAJOR.MINOR the PostgreSQL release: {version!r}"
     return match["postgres"]
@@ -176,12 +187,13 @@ def baseline(root: Path = ROOT, ref: str = "origin/main") -> str:
     """The base image a collation proof must start from: the one `ref` pins, else this Dockerfile's.
 
     A base bump (Dependabot's digest update) is checked against the base already released, so
-    an index built under the previous base is read under the new image. Without `ref` (a fresh
+    an index built under the previous base is read under the new image. A new major is checked
+    against the previous major's base, carried over with pg_upgrade. Without `ref` (a fresh
     clone with no remote, or the first commit) the proof falls back to this Dockerfile's base.
     """
     git = subprocess.run(["git", "-C", str(root), "show", f"{ref}:Dockerfile"], capture_output=True, text=True, check=False)  # noqa: S603, S607
     dockerfile = git.stdout if git.returncode == 0 else (root / "Dockerfile").read_text()
-    return parse(dockerfile).base_reference
+    return parse(dockerfile, any_major=True).base_reference
 
 
 def release_version(root: Path = ROOT, ref_name: str | None = None) -> str:
