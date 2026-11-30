@@ -1,5 +1,17 @@
 # Changelog
 
+## v18.7.0
+
+- PostgreSQL 18.7: base bumped to
+  postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+  (Alpine 3.24.4), from 123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+  (PostgreSQL 18.6, Alpine 3.24.4). pgvector v0.8.7 unchanged. The collation proof ran against the
+  released v18.6.1 image: indexes built under it read identically under the new image and amcheck is
+  clean, so collation needs no REINDEX.
+- First release cut from the `release/18` maintenance line. `main` has moved to PostgreSQL 19 (v19
+  releases); this line keeps base updates coming for PostgreSQL 18. Its collation proof baselines on
+  `origin/release/18`, and CI runs on this branch.
+
 ## v18.6.1
 
 - Base image bumped to postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
