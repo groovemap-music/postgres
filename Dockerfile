@@ -1,15 +1,16 @@
 # syntax=docker/dockerfile:1@sha256:bde3983e9c939224420ddaf6b784cc30e09b035a4dea01f581230c50809f372e
 #
-# GrooveMap PostgreSQL: the official postgres:18-alpine image, unmodified, plus pgvector.
+# GrooveMap PostgreSQL: the official postgres:19-alpine image, unmodified, plus pgvector.
 #
 # It stays on Alpine (musl) on purpose. GrooveMap databases use the libc collation provider with
 # en_US.UTF-8, and musl and glibc order text differently, so moving to a Debian-based pgvector
 # image would silently change the order of every text index and need a full REINDEX. This image
-# keeps the base's musl, so a data directory initialised under postgres:18-alpine reads unchanged.
+# keeps the base's musl, so text indexes in a data directory initialised under postgres:18-alpine and
+# carried over with pg_upgrade read unchanged.
 #
 # The base is pinned by the manifest digest groovemap-music/deployment reviewed for its postgres
 # service; Dependabot's docker ecosystem bumps the tag and digest together.
-FROM postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+FROM postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
 
 # pgvector, built from source at a release tag and verified against that tag's commit, so a moved
 # tag fails the build instead of shipping different code. OPTFLAGS="" drops pgvector's default
@@ -33,7 +34,7 @@ ARG VCS_REF
 ARG VERSION
 
 LABEL org.opencontainers.image.title="groovemap-postgres" \
-      org.opencontainers.image.description="Official postgres:18-alpine with pgvector, for GrooveMap" \
+      org.opencontainers.image.description="Official postgres:19-alpine with pgvector, for GrooveMap" \
       org.opencontainers.image.licenses="MIT AND PostgreSQL" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.revision="${VCS_REF}" \

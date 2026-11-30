@@ -1,8 +1,8 @@
 version: 2
 updates:
-  # The postgres:18-alpine base: Dependabot bumps the tag and manifest digest together. A bump is
-  # a new release (v18.<minor>.<revision+1>, or v18.<new minor>.0); deployment and homelab then
-  # review and pin the published digest. Stay on 18-alpine: a major or a glibc base is a migration.
+  # The postgres:19-alpine base: Dependabot bumps the tag and manifest digest together. A bump is
+  # a new release (v19.<minor>.<revision+1>, or v19.<new minor>.0); deployment and homelab then
+  # review and pin the published digest. Stay on 19-alpine: a major or a glibc base is a migration.
   - package-ecosystem: docker
     directory: /
     schedule:
