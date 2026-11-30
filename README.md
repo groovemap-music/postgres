@@ -28,6 +28,27 @@ The Dockerfile is the lock file:
 stage or layer. The base's PostgreSQL release is in the version: `v19.0.0` is PostgreSQL 19.0, and
 the last number is this repository's own revision for that release (a base digest or pgvector bump).
 
+## Release lines
+
+Two PostgreSQL majors are maintained, each from its own branch:
+
+| releases | branch | base |
+|---|---|---|
+| `v19.x.y` | `main` | `postgres:19-alpine` |
+| `v18.x.y` | `release/18` | `postgres:18-alpine` |
+
+`release/18` is for servers still on PostgreSQL 18, including a rollback target kept from before an
+upgrade, so they keep getting base updates. Dependabot reads its configuration only from `main`,
+whose `.github/dependabot.yml` has a second docker entry with `target-branch: release/18`. That
+entry covers the base image only: other dependency updates on `release/18` are made by hand.
+Neither line changes major by a bump. A major move needs `pg_upgrade`: that includes moving a
+server from a v18 release to a v19 one, and putting a new major on either branch.
+
+Both branches run CI on pushes and pull requests. The weekly scheduled CI run covers `main` only.
+Branch protection is not set in this repository:
+[groovemap-music/infra](https://github.com/groovemap-music/infra) manages it
+(`tofu/repositories.tf`).
+
 ## Using it
 
 A server running this image needs:
@@ -89,9 +110,11 @@ must differ; that shows the probe can detect a collation change.
 ## Releasing
 
 A pushed `v*` tag runs `.github/workflows/release.yml`, which calls automation's reusable release
-workflow. That workflow validates the tag, publishes `ghcr.io/groovemap-music/postgres:<tag>` with
-BuildKit SBOM and provenance, and attests the image and the release evidence (`dist/`). Tags must
-equal `v` + the `pyproject.toml` version. Tagging needs operator approval.
+workflow. Cut a `v19.x.y` tag from `main` and a `v18.x.y` tag from `release/18`; the tag runs the
+workflow files of the commit it points to. That workflow validates the tag, publishes
+`ghcr.io/groovemap-music/postgres:<tag>` with BuildKit SBOM and provenance, and attests the image
+and the release evidence (`dist/`). Tags must equal `v` + the `pyproject.toml` version. Tagging needs
+operator approval.
 
 After a release, deployment and the shared server each review the published digest and pin it.
 
