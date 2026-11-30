@@ -23,10 +23,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The base must stay the official Alpine (musl) PostgreSQL 18 image: GrooveMap databases use the libc
-# collation provider with en_US.UTF-8, and a glibc base would reorder every text index.
+# The base must stay the official Alpine (musl) PostgreSQL image of the supported major: GrooveMap
+# databases use the libc collation provider with en_US.UTF-8, and a glibc base would reorder every
+# text index. This is the release/18 maintenance line, so the major never moves on this branch.
 BASE_REPOSITORY = "postgres"
-BASE_TAG = re.compile(r"18(?:\.\d+)?-alpine(?:3\.\d+)?")
+POSTGRES_MAJOR = "18"
+BASE_TAG = re.compile(rf"{POSTGRES_MAJOR}(?:\.\d+)?-alpine(?:3\.\d+)?")
+# What a collation proof on this line starts from: the base release/18 pins.
+BASELINE_REF = "origin/release/18"
 FROM_LINE = re.compile(r"^FROM\s+(?P<repository>[^\s:@]+):(?P<tag>[^\s@]+)@sha256:(?P<digest>[0-9a-f]{64})\s*$", re.MULTILINE)
 ARG_LINE = re.compile(r"^ARG\s+(?P<name>[A-Z_]+)=(?P<value>\S+)\s*$", re.MULTILINE)
 PGVECTOR_TAG = re.compile(r"v\d+\.\d+\.\d+")
@@ -55,7 +59,7 @@ def parse(dockerfile: str) -> ImageInputs:
     assert froms, "FROM must pin repository:tag@sha256:<digest>"
     base = froms[0]
     assert base["repository"] == BASE_REPOSITORY, f"the base must be the official {BASE_REPOSITORY} image, not {base['repository']}"
-    assert BASE_TAG.fullmatch(base["tag"]), f"the base tag must be PostgreSQL 18 on Alpine (musl), not {base['tag']}"
+    assert BASE_TAG.fullmatch(base["tag"]), f"the base tag must be PostgreSQL {POSTGRES_MAJOR} on Alpine (musl), not {base['tag']}"
     args = {match["name"]: match["value"] for match in ARG_LINE.finditer(dockerfile)}
     version = args.get("PGVECTOR_VERSION", "")
     commit = args.get("PGVECTOR_COMMIT", "")
@@ -172,7 +176,7 @@ def release(version: str, root: Path = ROOT, dist: Path | None = None) -> list[P
     return paths
 
 
-def baseline(root: Path = ROOT, ref: str = "origin/main") -> str:
+def baseline(root: Path = ROOT, ref: str = BASELINE_REF) -> str:
     """The base image a collation proof must start from: the one `ref` pins, else this Dockerfile's.
 
     A base bump (Dependabot's digest update) is checked against the base already released, so

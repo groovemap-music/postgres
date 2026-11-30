@@ -29,6 +29,7 @@ def test_the_repository_dockerfile_passes() -> None:
     [
         ("postgres:18-alpine@sha256:", "postgres:18@sha256:", "Alpine"),
         ("postgres:18-alpine@sha256:", "postgres:17-alpine@sha256:", "PostgreSQL 18"),
+        ("postgres:18-alpine@sha256:", "postgres:19-alpine@sha256:", "PostgreSQL 18"),
         ("postgres:18-alpine@sha256:", "pgvector/pgvector:18-alpine@sha256:", "official postgres"),
         ("FROM postgres:18-alpine@sha256:", "FROM postgres:18-alpine #sha256:", "FROM must pin"),
         ("ARG PGVECTOR_VERSION=v0.8.7", "ARG PGVECTOR_VERSION=master", "release tag"),
@@ -149,3 +150,16 @@ def test_the_baseline_is_the_base_the_ref_pins(tmp_path: Path) -> None:
     assert image_inputs.check(root).base_digest == bumped
     # A ref that does not exist falls back to this Dockerfile's base.
     assert image_inputs.baseline(root, ref="no-such-ref").endswith(bumped)
+
+
+def test_the_default_baseline_is_the_release_18_branch(tmp_path: Path) -> None:
+    root = _copy_repo(tmp_path)
+    released = image_inputs.check(root).base_reference
+    _git(root, "init", "-q", "-b", "release/18")
+    _git(root, "add", "Dockerfile")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "released")
+    _git(root, "update-ref", "refs/remotes/origin/release/18", "HEAD")
+    (root / "Dockerfile").write_text((root / "Dockerfile").read_text().replace(image_inputs.check(root).base_digest, "f" * 64))
+    assert image_inputs.baseline(root) == released
+    # The proof script passes the same default to the helper.
+    assert "${COLLATION_BASELINE_REF:-origin/release/18}" in (ROOT / "scripts/collation-proof.sh").read_text()

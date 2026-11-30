@@ -28,6 +28,28 @@ The Dockerfile is the lock file:
 stage or layer. The base's PostgreSQL release is in the version: `v18.6.0` is PostgreSQL 18.6, and
 the last number is this repository's own revision for that release (a base digest or pgvector bump).
 
+## Release lines
+
+Two PostgreSQL majors are maintained, each from its own branch:
+
+| releases | branch | base |
+|---|---|---|
+| `v19.x.y` | `main` | `postgres:19-alpine` |
+| `v18.x.y` | `release/18` (this branch) | `postgres:18-alpine` |
+
+`release/18` is for servers still on PostgreSQL 18, including a rollback target kept from before an
+upgrade, so they keep getting base updates. Dependabot reads its configuration only from `main`:
+the `target-branch: release/18` entry in `main`'s `.github/dependabot.yml` raises this branch's base
+bumps, and this branch's copy of that file has no effect. That entry covers the base image only:
+other dependency updates here are made by hand. Neither line changes major by a bump. A major move
+needs `pg_upgrade`: that includes moving a server from a v18 release to a v19 one, and putting a new
+major on either branch.
+
+Both branches run CI on pushes and pull requests. The weekly scheduled CI run covers `main` only.
+Branch protection is not set in this repository:
+[groovemap-music/infra](https://github.com/groovemap-music/infra) manages it
+(`tofu/repositories.tf`).
+
 ## Using it
 
 A server running this image needs:
@@ -74,8 +96,8 @@ and answers queries, and that `track_utility=off` keeps `ALTER ROLE ... PASSWORD
 `pg_stat_statements`. It also checks that text is ordered by musl's rules, that pgvector's license is
 in the image, and that no compiler or git is left behind.
 
-`just collation-proof` initialises a data directory and builds text indexes under the pinned base,
-then opens that same directory with the new image. It compares sort order, `lower()` order and index
+`just collation-proof` initialises a data directory and builds text indexes under the base
+`origin/release/18` pins (`COLLATION_BASELINE_REF` or `BASELINE_IMAGE` choose another), then opens that same directory with the new image. It compares sort order, `lower()` order and index
 order over 50,000 mixed-script strings, and runs `amcheck` (`bt_index_parent_check` with
 `heapallindexed`). As a control it loads the same rows into Debian's glibc `postgres:18`, whose order
 must differ; that shows the probe can detect a collation change.
@@ -83,9 +105,10 @@ must differ; that shows the probe can detect a collation change.
 ## Releasing
 
 A pushed `v*` tag runs `.github/workflows/release.yml`, which calls automation's reusable release
-workflow. That workflow validates the tag, publishes `ghcr.io/groovemap-music/postgres:<tag>` with
-BuildKit SBOM and provenance, and attests the image and the release evidence (`dist/`). Tags must
-equal `v` + the `pyproject.toml` version. Tagging needs operator approval.
+workflow. Cut a `v18.x.y` tag from `release/18` and a `v19.x.y` tag from `main`; the tag runs the
+workflow files of the commit it points to. That workflow validates the tag, publishes
+`ghcr.io/groovemap-music/postgres:<tag>` with BuildKit SBOM and provenance, and attests the image
+and the release evidence (`dist/`). Tags must equal `v` + the `pyproject.toml` version. Tagging needs operator approval.
 
 After a release, deployment and the shared server each review the published digest and pin it.
 
