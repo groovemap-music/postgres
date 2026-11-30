@@ -20,6 +20,25 @@ updates:
       docker-version:
         applies-to: version-updates
         patterns: ["*"]
+  # The release/18 maintenance line (v18.x.y). Dependabot reads this file only from the default
+  # branch, so that line's base bumps are configured here. Same rule: the tag stays 18-alpine, and
+  # a bump merged there is a new v18 release. No security-updates group: GitHub raises security
+  # updates against the default branch only and ignores an entry with target-branch for them.
+  - package-ecosystem: docker
+    directory: /
+    target-branch: release/18
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [dependencies, docker]
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+    groups:
+      docker-18-version:
+        applies-to: version-updates
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
