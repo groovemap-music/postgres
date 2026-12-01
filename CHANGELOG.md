@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Release notes
+
+- The next v19 release publishes `ghcr.io/groovemap-music/postgres` as a multi-platform index with
+  `linux/amd64` and `linux/arm64`, each built on a native runner, so arm64 hosts pull a native image.
+  Pin the index digest. The base digest and pgvector v0.8.7 are unchanged.
+
 ## v19.0.0
 
 - PostgreSQL 19: base moved to postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
