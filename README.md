@@ -116,7 +116,13 @@ workflow files of the commit it points to. That workflow validates the tag, publ
 and the release evidence (`dist/`). Tags must equal `v` + the `pyproject.toml` version. Tagging needs
 operator approval.
 
-After a release, deployment and the shared server each review the published digest and pin it.
+From `main`, the tag is one multi-platform index with `linux/amd64` and `linux/arm64`. Each platform
+builds on its own native runner, never under emulation, and the tag is pushed only after both build.
+The index and each platform's image are attested. `release/18` runs its own copy of `release.yml`,
+so this does not change what a v18 tag publishes.
+
+After a release, deployment and the shared server each review the published index digest and pin it,
+so each host pulls its native platform.
 
 ## License
 
