@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## v19.0.2
+
+### Release notes
+
+- This release republishes the v19.0.1 image index, `ghcr.io/groovemap-music/postgres`, now with its
+  GitHub attestation. v19.0.1 published a correct index but its attestation step failed, so it could
+  not be attested. The index is built from the same base digest and pgvector v0.8.7 as v19.0.1.
+  Pin the v19.0.2 index digest.
+
 ## v19.0.1
 
 ### Release notes
