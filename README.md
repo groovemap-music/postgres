@@ -85,12 +85,18 @@ shows both (below).
 
 ```bash
 mise install
-just setup
-just check            # offline: formatting, lint, the Dockerfile pin policy, types, tests
+just setup            # fetches the pinned publication-hygiene script (network), then syncs dependencies
+just check            # offline: formatting, lint, the Dockerfile pin policy, types, tests, publication hygiene
 just image            # build locally (never pushed) and smoke-test a disposable container
 just collation-proof  # needs `just image` first; proves collation is unchanged
 just release-dry-run  # release evidence in dist/, without publishing
+just hygiene --base origin/main  # publication hygiene on its own (a repository extension, see below)
 ```
+
+`just hygiene` is a repository extension: the recipe from automation's
+[Run publication hygiene locally](https://github.com/groovemap-music/automation/blob/main/docs/interfaces.md#run-publication-hygiene-locally),
+copied unchanged. It runs the scanner CI runs at the commit `.github/workflows/ci.yml` pins
+`reusable-ci.yml` to. `just setup` fetches that script, and `just check` runs it offline.
 
 `just image` initialises a cluster the way GrooveMap's servers are initialised (libc,
 `en_US.UTF-8`). It checks that `vector` and `pg_stat_statements` install, that an HNSW index builds
