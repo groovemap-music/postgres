@@ -14,13 +14,13 @@ FROM postgres:19-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b
 
 # pgvector, built from source at a release tag and verified against that tag's commit, so a moved
 # tag fails the build instead of shipping different code. OPTFLAGS="" drops pgvector's default
-# -march=native, which would tie the binary to the build host's CPU. clang21/llvm21 match the
-# base's own JIT toolchain (CLANG = clang-21 in its pgxs Makefile.global), so the bitcode it
+# -march=native, which would tie the binary to the build host's CPU. clang22/llvm22 match the
+# base's own JIT toolchain (CLANG = clang-22 in its pgxs Makefile.global), so the bitcode it
 # installs for JIT inlining is readable. Build tools are added and removed in the same layer.
 ARG PGVECTOR_VERSION=v0.8.7
 ARG PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
 
-RUN apk add --no-cache --virtual .pgvector-build-deps git build-base clang21 llvm21 \
+RUN apk add --no-cache --virtual .pgvector-build-deps git build-base clang22 llvm22 \
     && git clone --quiet --depth 1 --branch "${PGVECTOR_VERSION}" https://github.com/pgvector/pgvector.git /tmp/pgvector \
     && test "$(git -C /tmp/pgvector rev-parse HEAD)" = "${PGVECTOR_COMMIT}" \
     && make -C /tmp/pgvector OPTFLAGS="" \
