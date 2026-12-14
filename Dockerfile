@@ -9,17 +9,17 @@
 #
 # The base is pinned by the manifest digest groovemap-music/deployment reviewed for its postgres
 # service; Dependabot's docker ecosystem bumps the tag and digest together.
-FROM postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+FROM postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
 
 # pgvector, built from source at a release tag and verified against that tag's commit, so a moved
 # tag fails the build instead of shipping different code. OPTFLAGS="" drops pgvector's default
-# -march=native, which would tie the binary to the build host's CPU. clang21/llvm21 match the
-# base's own JIT toolchain (CLANG = clang-21 in its pgxs Makefile.global), so the bitcode it
+# -march=native, which would tie the binary to the build host's CPU. clang22/llvm22 match the
+# base's own JIT toolchain (CLANG = clang-22 in its pgxs Makefile.global), so the bitcode it
 # installs for JIT inlining is readable. Build tools are added and removed in the same layer.
 ARG PGVECTOR_VERSION=v0.8.7
 ARG PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
 
-RUN apk add --no-cache --virtual .pgvector-build-deps git build-base clang21 llvm21 \
+RUN apk add --no-cache --virtual .pgvector-build-deps git build-base clang22 llvm22 \
     && git clone --quiet --depth 1 --branch "${PGVECTOR_VERSION}" https://github.com/pgvector/pgvector.git /tmp/pgvector \
     && test "$(git -C /tmp/pgvector rev-parse HEAD)" = "${PGVECTOR_COMMIT}" \
     && make -C /tmp/pgvector OPTFLAGS="" \
