@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the image locally (never pushed) and asserts what GrooveMap relies on, on a fresh cluster
+# Builds the image locally (never pushed), or with SKIP_BUILD=1 runs IMAGE as it is (the release's
+# smoke job runs each published platform image by digest), and asserts what GrooveMap relies on, on a fresh cluster
 # initialised the way GrooveMap's servers are (libc provider, en_US.UTF-8):
 # pgvector and pg_stat_statements install and work, track_utility=off keeps utility statements
 # (ALTER ROLE ... PASSWORD) out of pg_stat_statements, text orders by musl's rules, pgvector's

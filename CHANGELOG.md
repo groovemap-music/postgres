@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The release now starts the images it publishes. A `smoke` job in `release.yml` runs
+  `scripts/smoke-image.sh` on native `ubuntu-24.04` and `ubuntu-24.04-arm` runners against each
+  published platform image by digest, and fails the release if pgvector, pg_stat_statements or the
+  musl collation does not work. Before, no automation ran an arm64 image, and the published images
+  (a fresh compile at tag time) were never started. `just lint` now refuses a release whose smoke
+  job drops a published platform.
+
 ## v19.0.2
 
 ### Release notes
