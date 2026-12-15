@@ -127,6 +127,14 @@ builds on its own native runner, never under emulation, and the tag is pushed on
 The index and each platform's image are attested. `release/18` runs its own copy of `release.yml`,
 so this does not change what a v18 tag publishes.
 
+Once the index is published, the release's `smoke` job runs `scripts/smoke-image.sh` on each
+platform's native runner (`ubuntu-24.04`, `ubuntu-24.04-arm`) against the exact platform image the
+tag's index points to, by digest, with `SKIP_BUILD=1`. It is the only automation that starts an
+arm64 image. A platform image that fails the smoke test fails the release; the tag is already
+public by then, so do not pin that release, and cut a fixed one. `just lint` refuses a
+`release.yml` whose smoke job no longer runs every published platform natively
+(`scripts/release_smoke.py`).
+
 After a release, deployment and the shared server each review the published index digest and pin it,
 so each host pulls its native platform.
 
