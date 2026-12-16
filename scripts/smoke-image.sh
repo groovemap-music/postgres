@@ -4,7 +4,8 @@
 # initialised the way GrooveMap's servers are (libc provider, en_US.UTF-8):
 # pgvector and pg_stat_statements install and work, track_utility=off keeps utility statements
 # (ALTER ROLE ... PASSWORD) out of pg_stat_statements, text orders by musl's rules, pgvector's
-# license ships, and no build toolchain is left behind. Removes its container on every exit.
+# license ships, no build toolchain is left behind, and the image is its pinned base plus one layer
+# with the base's config. Removes its container on every exit.
 set -euo pipefail
 
 image="${IMAGE:-groovemap-postgres:local}"
@@ -15,6 +16,16 @@ trap cleanup EXIT
 if [[ "${SKIP_BUILD:-}" != 1 ]]; then
     docker build --tag "${image}" --build-arg VERSION="local" .
 fi
+
+# The image is the pinned base plus the one pgvector layer, with the base's config: the Dockerfile
+# policy cannot see what a RUN changes, so compare what was built with the base it names.
+base="$(python3 scripts/image_inputs.py base)"
+docker image inspect "${base}" >/dev/null 2>&1 || docker pull --quiet "${base}" >/dev/null
+inspected="$(mktemp -d)"
+trap 'rm -rf "${inspected}"; cleanup' EXIT
+docker image inspect "${base}" >"${inspected}/base.json"
+docker image inspect "${image}" >"${inspected}/image.json"
+python3 scripts/image_inputs.py compare-base "${inspected}/base.json" "${inspected}/image.json"
 
 docker run --detach --name "${container}" \
     --env POSTGRES_PASSWORD=smoke --env POSTGRES_DB=groovemap \

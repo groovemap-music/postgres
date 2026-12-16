@@ -68,6 +68,82 @@ def test_a_second_run_layer_is_refused() -> None:
         image_inputs.check_build_recipe(DOCKERFILE + "\nRUN apk del git\n")
 
 
+@pytest.mark.parametrize(
+    "added",
+    [
+        "ENV PGDATA=/tmp/elsewhere",
+        "env PGDATA=/tmp/elsewhere",
+        "COPY --from=alpine:latest /bin/busybox /usr/local/bin/extra",
+        "run apk add --no-cache curl",
+        'ENTRYPOINT ["/bin/sh"]',
+        "USER root",
+        "ADD https://example.com/x.sql /docker-entrypoint-initdb.d/",
+        "from alpine:latest as x",
+        "ARG SOMETHING_ELSE=1",
+    ],
+)
+def test_an_added_instruction_is_refused(added: str) -> None:
+    with pytest.raises(AssertionError):
+        image_inputs.check_build_recipe(DOCKERFILE + "\n" + added + "\n")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("git build-base clang22 llvm22", "git build-base clang22 llvm22 curl bash"),
+        ("&& rm -rf /tmp/pgvector", "&& sed -i s/a/b/ /usr/local/bin/docker-entrypoint.sh && rm -rf /tmp/pgvector"),
+        ("&& make -C /tmp/pgvector install", "&& make -C /tmp/pgvector install || true"),
+        ("&& make -C /tmp/pgvector install", "&& make -C /tmp/pgvector install; chmod 777 /"),
+    ],
+)
+def test_a_run_that_does_more_than_build_pgvector_is_refused(old: str, new: str) -> None:
+    assert old in DOCKERFILE
+    with pytest.raises(AssertionError):
+        image_inputs.check_build_recipe(DOCKERFILE.replace(old, new))
+
+
+def test_a_lowercase_instruction_is_read_like_an_uppercase_one() -> None:
+    assert ("RUN", "true") in image_inputs.instructions("# c\nrun \\\n  # inner\n  true\n")
+
+
+def _image(layers: list[str], **config: object) -> dict[str, object]:
+    return {"RootFS": {"Layers": layers}, "Config": {"Entrypoint": ["docker-entrypoint.sh"], "Env": ["A=1"], **config}}
+
+
+def test_the_base_plus_one_layer_with_new_labels_is_accepted() -> None:
+    base = _image(["a", "b"], Labels=None)
+    built = _image(["a", "b", "c"], Labels={"x": "y"}, Image="sha256:parent")
+    assert image_inputs.compare_base(base, built).startswith("ok:")
+
+
+@pytest.mark.parametrize(
+    ("layers", "config", "message"),
+    [
+        (["a", "b"], {}, "adds 0 layers"),
+        (["a", "b", "c", "d"], {}, "adds 2 layers"),
+        (["a", "x", "c"], {}, "do not start with the base's"),
+        (["a", "b", "c"], {"Env": ["A=1", "PGDATA=/tmp"]}, "config: Env"),
+        (["a", "b", "c"], {"Entrypoint": ["/bin/sh"]}, "config: Entrypoint"),
+        (["a", "b", "c"], {"User": "root"}, "config: User"),
+    ],
+)
+def test_an_image_that_departs_from_its_base_is_refused(layers: list[str], config: dict[str, object], message: str) -> None:
+    with pytest.raises(AssertionError, match=message):
+        image_inputs.compare_base(_image(["a", "b"]), _image(layers, **config))
+
+
+def test_compare_base_reads_inspect_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "base.json").write_text(json.dumps([_image(["a"])]))
+    (tmp_path / "image.json").write_text(json.dumps([_image(["a", "b"])]))
+    assert image_inputs.main(["compare-base", str(tmp_path / "base.json"), str(tmp_path / "image.json")]) == 0
+    assert capsys.readouterr().out.startswith("ok:")
+
+
+def test_the_smoke_script_compares_the_image_with_its_base() -> None:
+    script = (ROOT / "scripts/smoke-image.sh").read_text()
+    assert "image_inputs.py compare-base" in script
+
+
 def test_versions_carry_the_postgres_release() -> None:
     assert image_inputs.postgres_version("v18.6.0") == "18.6"
     assert image_inputs.postgres_version("18.10.3") == "18.10"
