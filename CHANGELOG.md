@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Base bumped to postgres:19-alpine@sha256:13bce259ad07db8cc889c7b393bcaef807dd1a3d0d858dfcbbd22d42ac12f357
+  (PostgreSQL 19.0 on Alpine 3.25, built 2026-12-16), from cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  (Alpine 3.24, 2026-11-20), which v19.0.0 to v19.0.2 ship. Upstream had rebuilt the tag twice since: on
+  2026-12-08 (Alpine 3.25) and on 2026-12-16 (docker-library/postgres 5f4fd26: the entrypoint's
+  temporary init server no longer archives WAL). pgvector v0.8.7 unchanged, now built with clang-22,
+  the base's JIT toolchain on Alpine 3.25.
+- A weekly `base-current` CI job (`just base-current`) fails while the Dockerfile pins anything but
+  the build `postgres:19-alpine` points to now. The README states how long a base rebuild may wait:
+  at most 14 days from upstream's build to a published release.
+
 - The release now starts the images it publishes. A `smoke` job in `release.yml` runs
   `scripts/smoke-image.sh` on native `ubuntu-24.04` and `ubuntu-24.04-arm` runners against each
   published platform image by digest, and fails the release if pgvector, pg_stat_statements or the

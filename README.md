@@ -20,13 +20,33 @@ order of every existing text index is unchanged.
 The Dockerfile is the lock file:
 
 - the base, `postgres:19-alpine`, by manifest digest. It matches the digest deployment reviews for
-  its `postgres` service. Dependabot bumps the digest within the major; a new major is a deliberate migration.
+  its `postgres` service. Dependabot bumps the digest within the major (see
+  [How long a base rebuild may wait](#how-long-a-base-rebuild-may-wait)); a new major is a deliberate migration.
 - pgvector, by release tag, checked against that tag's commit during the build. A moved tag fails
   the build.
 
 `just check` refuses a Dockerfile that drops either pin, leaves the base, or adds a second build
 stage or layer. The base's PostgreSQL release is in the version: `v19.0.0` is PostgreSQL 19.0, and
 the last number is this repository's own revision for that release (a base digest or pgvector bump).
+
+## How long a base rebuild may wait
+
+Upstream rebuilds `postgres:19-alpine` in place, under the same tag, when Alpine or docker-library's
+packaging changes: PostgreSQL 19.0 was rebuilt on 2026-12-08 (Alpine 3.25) and again on 2026-12-16.
+A rebuild waits **at most 14 days** from upstream's build to a published release of this image:
+
+1. Dependabot proposes the digest bump on its weekly Monday run, so within 7 days.
+2. Within 7 days after that, the bump is merged, proved with `just image` and `just collation-proof`
+   (CI's integration job runs both), and released as the next `v19.x.y` revision.
+
+The weekly scheduled CI run also runs the `base-current` job (`just base-current` locally, read-only
+network). It reads the index `postgres:19-alpine` points to from the registry and fails while the
+Dockerfile pins any other build, naming both digests and how long ago upstream built the missing
+one. A red `base-current` means a rebuild is waiting: merge the open Dependabot bump, or bump the
+digest by hand, then release it. It compares with the newest build, so a second rebuild keeps it red
+rather than starting the wait again. It checks main's pin; cutting the release is still the
+operator's step. `just lint` refuses a `ci.yml` without it. `release/18` keeps the same window for
+`postgres:18-alpine` through its own Dependabot entry; the scheduled run covers `main` only.
 
 ## Release lines
 
@@ -87,6 +107,7 @@ shows both (below).
 mise install
 just setup            # fetches the pinned publication-hygiene script (network), then syncs dependencies
 just check            # offline: formatting, lint, the Dockerfile pin policy, types, tests, publication hygiene
+just base-current     # network, read-only: is the pinned base the build postgres:19-alpine points to now?
 just image            # build locally (never pushed) and smoke-test a disposable container
 just collation-proof  # needs `just image` first; proves collation is unchanged
 just release-dry-run  # release evidence in dist/, without publishing
