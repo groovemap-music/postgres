@@ -187,10 +187,24 @@ def compare_base(base: dict[str, Any], image: dict[str, Any]) -> str:
     return f"ok: the image is the pinned base plus one layer, with the base's config apart from Labels ({len(base_layers)} base layers)"
 
 
+NOTICE_BASE = re.compile(r"\(docker\.io/library/(?P<repository>[^\s:)]+):(?P<tag>[^\s)]+)\)")
+
+
+def check_notice(notice: str, inputs: ImageInputs) -> None:
+    """NOTICE names the base image the Dockerfile builds FROM, so the licensing text is not about another major."""
+    named = NOTICE_BASE.search(notice)
+    assert named, "NOTICE must name the base image as (docker.io/library/<repository>:<tag>)"
+    found = f"{named['repository']}:{named['tag']}"
+    assert found == f"{inputs.base_repository}:{inputs.base_tag}", (
+        f"NOTICE names {found} but the Dockerfile builds FROM {inputs.base_repository}:{inputs.base_tag}"
+    )
+
+
 def check(root: Path = ROOT) -> ImageInputs:
     dockerfile = (root / "Dockerfile").read_text()
     inputs = parse(dockerfile)
     check_build_recipe(dockerfile)
+    check_notice((root / "NOTICE").read_text(), inputs)
     return inputs
 
 

@@ -153,6 +153,7 @@ def test_versions_carry_the_postgres_release() -> None:
 
 def _copy_repo(tmp_path: Path, version: str = "18.6.0") -> Path:
     shutil.copy(ROOT / "Dockerfile", tmp_path / "Dockerfile")
+    shutil.copy(ROOT / "NOTICE", tmp_path / "NOTICE")
     (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{version}"\n')
     return tmp_path
 
@@ -241,3 +242,30 @@ def test_the_baseline_may_be_the_previous_major(tmp_path: Path) -> None:
     # ... but the Dockerfile being checked must still be the supported major.
     with pytest.raises(AssertionError, match="PostgreSQL 19"):
         image_inputs.parse(released)
+
+
+def test_notice_names_the_dockerfile_base() -> None:
+    inputs = image_inputs.parse(DOCKERFILE)
+    notice = (ROOT / "NOTICE").read_text()
+    assert f"docker.io/library/{inputs.base_repository}:{inputs.base_tag}" in notice
+    image_inputs.check_notice(notice, inputs)
+
+
+@pytest.mark.parametrize(
+    ("notice", "message"),
+    [
+        ("(docker.io/library/postgres:18-alpine), unmodified", "NOTICE names postgres:18-alpine"),
+        ("(docker.io/library/pgvector:19-alpine), unmodified", "NOTICE names pgvector:19-alpine"),
+        ("the official PostgreSQL image, unmodified", "must name the base image"),
+    ],
+)
+def test_a_notice_naming_another_base_is_refused(notice: str, message: str) -> None:
+    with pytest.raises(AssertionError, match=message):
+        image_inputs.check_notice(notice, image_inputs.parse(DOCKERFILE))
+
+
+def test_check_refuses_the_old_notice(tmp_path: Path) -> None:
+    (tmp_path / "Dockerfile").write_text(DOCKERFILE)
+    (tmp_path / "NOTICE").write_text((ROOT / "NOTICE").read_text().replace("postgres:19-alpine", "postgres:18-alpine"))
+    with pytest.raises(AssertionError, match="NOTICE names postgres:18-alpine"):
+        image_inputs.check(tmp_path)

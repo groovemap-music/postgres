@@ -1,7 +1,7 @@
 groovemap-music/postgres
 Copyright (c) 2026 Robert Wlodarczyk. Licensed under the MIT License (LICENSE).
 
-The published image is the official PostgreSQL Docker image (docker.io/library/postgres:18-alpine),
+The published image is the official PostgreSQL Docker image (docker.io/library/postgres:19-alpine),
 unmodified, with pgvector added:
 
 - PostgreSQL, distributed under the PostgreSQL License. https://www.postgresql.org/about/licence/
