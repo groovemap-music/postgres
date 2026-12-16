@@ -22,6 +22,7 @@ import tomllib
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,11 +88,72 @@ def parse(dockerfile: str, *, any_major: bool = False) -> ImageInputs:
     return ImageInputs(BASE_REPOSITORY, base["tag"], base["digest"], version, commit)
 
 
+# The only instructions the image may use: the base, build arguments, the one build RUN and labels.
+# Anything else (ENV, ENTRYPOINT, USER, COPY, ADD, ...) changes the base's configuration or adds
+# content the pins do not cover. Instructions are case-insensitive in a Dockerfile, so they are
+# parsed rather than matched as text.
+ALLOWED_INSTRUCTIONS = ("FROM", "ARG", "RUN", "LABEL")
+ALLOWED_ARGS = ("PGVECTOR_VERSION", "PGVECTOR_COMMIT", "BUILD_DATE", "VCS_REF", "VERSION")
+# What the single RUN may execute, each command once its `&&` chain is split: the build installs
+# its toolchain, clones and verifies pgvector, builds and installs it, then removes both.
+ALLOWED_COMMANDS = ("apk", "git", "test", "make", "install", "rm")
+BUILD_DEPS = "apk add --no-cache --virtual .pgvector-build-deps git build-base clang22 llvm22"
+
+
+def instructions(dockerfile: str) -> list[tuple[str, str]]:
+    """The Dockerfile's instructions as (KEYWORD, arguments), however they are cased or wrapped.
+
+    Comment lines (a `# syntax=` directive included) and blank lines are dropped, also inside a
+    continued instruction; a trailing backslash joins the next line.
+    """
+    found: list[tuple[str, str]] = []
+    pending = ""
+    for raw in dockerfile.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        continued = line.endswith("\\")
+        pending += (line[:-1].rstrip() if continued else line) + " "
+        if continued:
+            continue
+        keyword, _, arguments = pending.strip().partition(" ")
+        found.append((keyword.upper(), arguments.strip()))
+        pending = ""
+    if pending.strip():
+        keyword, _, arguments = pending.strip().partition(" ")
+        found.append((keyword.upper(), arguments.strip()))
+    return found
+
+
+def check_instructions(dockerfile: str) -> None:
+    """Only FROM, ARG, RUN and LABEL, one stage, one RUN layer, and no ARG the build does not know."""
+    found = instructions(dockerfile)
+    for keyword, arguments in found:
+        assert keyword in ALLOWED_INSTRUCTIONS, f"the image may use only {', '.join(ALLOWED_INSTRUCTIONS)}; found {keyword} {arguments[:40]}"
+        if keyword == "ARG":
+            name = arguments.partition("=")[0]
+            assert name in ALLOWED_ARGS, f"ARG {name} is not one of {', '.join(ALLOWED_ARGS)}"
+    stages = [arguments for keyword, arguments in found if keyword == "FROM"]
+    assert len(stages) == 1, f"the image is one stage FROM the official base; found {len(stages)} FROM lines"
+    assert found[0][0] == "FROM", "FROM must be the first instruction"
+    runs = sum(keyword == "RUN" for keyword, _ in found)
+    assert runs == 1, f"pgvector is built in exactly one RUN layer; found {runs}"
+
+
+def check_run_commands(run: str) -> None:
+    """The RUN is one `&&` chain of the build's own commands, installing only the pinned toolchain."""
+    assert not re.search(r"\|\||[;`|]|\n", run), "the RUN is one `&&` chain: no `||`, `;`, pipes or backticks, so no check can be skipped"
+    commands = [command.strip() for command in run.split("&&")]
+    for command in commands:
+        assert command.split(" ")[0] in ALLOWED_COMMANDS, f"the RUN may run only {', '.join(ALLOWED_COMMANDS)}; found {command[:40]!r}"
+    installs = [command for command in commands if command.startswith("apk add")]
+    assert installs == [BUILD_DEPS], f"the RUN installs only the build tools ({BUILD_DEPS}); found {installs}"
+
+
 def check_build_recipe(dockerfile: str) -> None:
-    """The pgvector build verifies the commit, stays portable, and leaves no toolchain behind."""
-    runs = [block for block in re.split(r"\n(?=[A-Z]+\s)", dockerfile) if block.startswith("RUN ")]
-    assert len(runs) == 1, f"pgvector is built in exactly one RUN layer; found {len(runs)}"
-    run = runs[0]
+    """The image uses only FROM/ARG/RUN/LABEL; its pgvector build verifies the commit, stays portable, and leaves no toolchain."""
+    check_instructions(dockerfile)
+    run = next(arguments for keyword, arguments in instructions(dockerfile) if keyword == "RUN")
     assert '--branch "${PGVECTOR_VERSION}"' in run, "pgvector must be cloned at PGVECTOR_VERSION"
     assert 'rev-parse HEAD)" = "${PGVECTOR_COMMIT}"' in run, "the clone must be verified against PGVECTOR_COMMIT"
     assert 'OPTFLAGS=""' in run, 'pgvector must build with OPTFLAGS="" (no -march=native)'
@@ -99,6 +161,30 @@ def check_build_recipe(dockerfile: str) -> None:
     assert "apk del --no-network .pgvector-build-deps" in run, "build tools are removed in the same layer"
     assert "rm -rf /tmp/pgvector" in run, "the pgvector source is removed in the same layer"
     assert "/usr/local/share/licenses/pgvector/LICENSE" in run, "pgvector's license ships in the image"
+    check_run_commands(run)
+
+
+def compare_base(base: dict[str, Any], image: dict[str, Any]) -> str:
+    """A summary line if `image` is `base` plus exactly one layer and the same config, else an AssertionError.
+
+    Both arguments are one `docker image inspect` entry. The Dockerfile policy cannot see what a RUN
+    does to the filesystem, so the built image is held to the base: its layers are the first of the
+    image's, exactly one layer was added, and `.Config` (entrypoint, user, env, volumes, ports, ...)
+    is the base's apart from Labels, which the image sets, and `Image`, the builder's record of the
+    parent image id.
+    """
+    base_layers = base["RootFS"]["Layers"]
+    image_layers = image["RootFS"]["Layers"]
+    assert image_layers[: len(base_layers)] == base_layers, "the image's layers do not start with the base's: it is not built on the pinned base"
+    assert len(image_layers) == len(base_layers) + 1, (
+        f"the image adds {len(image_layers) - len(base_layers)} layers to the base; it adds exactly one (the pgvector RUN)"
+    )
+    ignored = {"Labels", "Image"}
+    base_config = {key: value for key, value in base["Config"].items() if key not in ignored}
+    image_config = {key: value for key, value in image["Config"].items() if key not in ignored}
+    changed = sorted(key for key in base_config.keys() | image_config.keys() if base_config.get(key) != image_config.get(key))
+    assert not changed, f"the image changes the base's config: {', '.join(changed)}"
+    return f"ok: the image is the pinned base plus one layer, with the base's config apart from Labels ({len(base_layers)} base layers)"
 
 
 def check(root: Path = ROOT) -> ImageInputs:
@@ -271,6 +357,10 @@ def main(argv: list[str]) -> int:
         check_ci((ROOT / ".github/workflows/ci.yml").read_text())
         print(f"ok: {inputs.base_reference} + pgvector {inputs.pgvector_version} ({inputs.pgvector_commit})")
         return 0
+    if argv[:1] == ["compare-base"] and len(argv) == 3:
+        base, image = (json.loads(Path(name).read_text())[0] for name in argv[1:])
+        print(compare_base(base, image))
+        return 0
     if argv == ["tag"]:
         inputs = check()
         print(f"{inputs.base_repository}:{inputs.base_tag}")
@@ -291,7 +381,10 @@ def main(argv: list[str]) -> int:
     if argv == ["postgres-version"]:
         print(postgres_version(release_version(ROOT)))
         return 0
-    print("usage: image_inputs.py check | base | tag | current < index.json | baseline [<ref>] | postgres-version | release", file=sys.stderr)
+    print(
+        "usage: image_inputs.py check | base | tag | current < index.json | baseline [<ref>] | compare-base <base.json> <image.json> | postgres-version | release",
+        file=sys.stderr,
+    )
     return 2
 
 

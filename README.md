@@ -25,8 +25,12 @@ The Dockerfile is the lock file:
 - pgvector, by release tag, checked against that tag's commit during the build. A moved tag fails
   the build.
 
-`just check` refuses a Dockerfile that drops either pin, leaves the base, or adds a second build
-stage or layer. The base's PostgreSQL release is in the version: `v19.0.0` is PostgreSQL 19.0, and
+`just check` refuses a Dockerfile that drops either pin, leaves the base, adds a second build stage
+or RUN layer, uses any instruction but `FROM`, `ARG`, `RUN` and `LABEL` (in any case), or lets the
+one RUN do more than build pgvector (no `||`, `;` or pipes, and only the pinned build tools
+installed). It cannot see what the base's digest is under its tag (the weekly CI run compares it)
+or what the build does to the filesystem; `just image` does, by checking that the built image is
+the pinned base plus exactly one layer, with the base's config apart from its labels. The base's PostgreSQL release is in the version: `v19.0.0` is PostgreSQL 19.0, and
 the last number is this repository's own revision for that release (a base digest or pgvector bump).
 
 ## How long a base rebuild may wait
