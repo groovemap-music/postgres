@@ -61,6 +61,10 @@ hygiene *args:
     fi
     exec python3 -I -B "$script" "$@"
 
+# Network, read-only: fails unless the Dockerfile pins the build its base tag points to now (CI runs it weekly).
+base-current:
+    docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py tag)" | uv run python scripts/image_inputs.py current
+
 audit:
     uv run pip-audit
 

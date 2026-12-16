@@ -2,8 +2,10 @@
 
 The Dockerfile is this repository's lock file: it pins the official postgres:19-alpine base by
 manifest digest and pgvector by release tag and commit. `check` refuses a Dockerfile that loosens
-any of those pins; `release` writes the release evidence the reusable release workflow attests
-(the inputs record, a third-party notice, a CycloneDX SBOM and SHA256SUMS) from the same values.
+any of those pins; `current` (fed the tag's index from the registry, weekly in CI) refuses a pin
+that is no longer the build its tag points to; `release` writes the release evidence the reusable
+release workflow attests (the inputs record, a third-party notice, a CycloneDX SBOM and SHA256SUMS)
+from the same values.
 
 Standard library only, so `just check` needs nothing but Python.
 """
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -37,6 +40,15 @@ ARG_LINE = re.compile(r"^ARG\s+(?P<name>[A-Z_]+)=(?P<value>\S+)\s*$", re.MULTILI
 PGVECTOR_TAG = re.compile(r"v\d+\.\d+\.\d+")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 VERSION = re.compile(r"v?(?P<postgres>\d+\.\d+)\.(?P<revision>\d+)")
+
+# Upstream rebuilds postgres:19-alpine in place (Alpine updates, docker-library fixes) under the same
+# tag. `current` holds the pin to the build the tag points to now; the weekly CI run runs it, so a
+# rebuild main has not taken fails there until it is pinned and released (README: "How long a base
+# rebuild may wait"). The platforms are the ones a release publishes, which the base must carry.
+PLATFORMS = ("linux/amd64", "linux/arm64")
+INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
+CREATED = "org.opencontainers.image.created"
+IMAGE_VERSION = "org.opencontainers.image.version"
 
 
 @dataclass(frozen=True)
@@ -94,6 +106,54 @@ def check(root: Path = ROOT) -> ImageInputs:
     inputs = parse(dockerfile)
     check_build_recipe(dockerfile)
     return inputs
+
+
+def current(inputs: ImageInputs, index: bytes, now: datetime | None = None) -> str:
+    """A summary line if the pinned base is the build its tag points to now, else an AssertionError.
+
+    `index` is the tag's index exactly as the registry serves it (`docker buildx imagetools inspect
+    --raw postgres:19-alpine`): its sha256 is the digest the tag resolves to, so the comparison is
+    against the bytes, not a digest anyone reported. A pin that is not the current build fails
+    whatever its age; the message says how long ago upstream built the one main is missing.
+    """
+    digest = hashlib.sha256(index).hexdigest()
+    document = json.loads(index)
+    assert isinstance(document, dict) and document.get("mediaType") in INDEX_TYPES, (
+        f"{inputs.base_repository}:{inputs.base_tag} is not a multi-platform index; a release publishes {', '.join(PLATFORMS)}"
+    )
+    builds: dict[str, dict[str, str]] = {}
+    for entry in document.get("manifests", []):
+        found = entry.get("platform", {}) if isinstance(entry, dict) else {}
+        platform = f"{found.get('os')}/{found.get('architecture')}"
+        if platform in PLATFORMS:
+            builds[platform] = entry.get("annotations", {})
+    missing = [platform for platform in PLATFORMS if platform not in builds]
+    assert not missing, f"{inputs.base_repository}:{inputs.base_tag} no longer carries {', '.join(missing)}, which a release publishes"
+    stamps = sorted(stamp for stamp in (build.get(CREATED) for build in builds.values()) if stamp)
+    built = datetime.fromisoformat(stamps[-1]) if stamps else None
+    release = builds[PLATFORMS[0]].get(IMAGE_VERSION, "version unknown")
+    if digest != inputs.base_digest:
+        if built is None:
+            age = "build date unknown"
+        else:
+            days = ((now or datetime.now(UTC)) - built).days
+            age = f"built {built.date().isoformat()}, {days} day{'' if days == 1 else 's'} ago"
+        raise AssertionError(
+            f"{inputs.base_repository}:{inputs.base_tag} now points to sha256:{digest} ({release}, {age}), "
+            f"but the Dockerfile pins sha256:{inputs.base_digest}. Merge the base bump, run `just image` and "
+            "`just collation-proof`, and release it (README: How long a base rebuild may wait)."
+        )
+    return f"ok: {inputs.base_reference} is what {inputs.base_repository}:{inputs.base_tag} points to ({release})"
+
+
+def check_ci(workflow: str) -> None:
+    """ci.yml runs `current` against the tag on a schedule, so a missed base rebuild cannot go unseen."""
+    assert re.search(r"^  schedule:[ \t]*\n    - cron:", workflow, re.MULTILINE), "ci.yml must run on a schedule"
+    assert re.search(
+        r'^      - run: docker buildx imagetools inspect --raw "\$\(python3 scripts/image_inputs\.py tag\)" \| python3 scripts/image_inputs\.py current[ \t]*$',
+        workflow,
+        re.MULTILINE,
+    ), "ci.yml must compare the pinned base with what its tag points to (image_inputs.py current)"
 
 
 def postgres_version(version: str) -> str:
@@ -208,7 +268,15 @@ def release_version(root: Path = ROOT, ref_name: str | None = None) -> str:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["check"]:
         inputs = check()
+        check_ci((ROOT / ".github/workflows/ci.yml").read_text())
         print(f"ok: {inputs.base_reference} + pgvector {inputs.pgvector_version} ({inputs.pgvector_commit})")
+        return 0
+    if argv == ["tag"]:
+        inputs = check()
+        print(f"{inputs.base_repository}:{inputs.base_tag}")
+        return 0
+    if argv == ["current"]:
+        print(current(check(), sys.stdin.buffer.read()))
         return 0
     if argv == ["release"]:
         for path in release(release_version(ROOT, ref_name=os.environ.get("GITHUB_REF_NAME"))):
@@ -223,7 +291,7 @@ def main(argv: list[str]) -> int:
     if argv == ["postgres-version"]:
         print(postgres_version(release_version(ROOT)))
         return 0
-    print("usage: image_inputs.py check | base | baseline [<ref>] | postgres-version | release", file=sys.stderr)
+    print("usage: image_inputs.py check | base | tag | current < index.json | baseline [<ref>] | postgres-version | release", file=sys.stderr)
     return 2
 
 

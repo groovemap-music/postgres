@@ -29,3 +29,20 @@ jobs:
       integration-command: just image && just collation-proof
       coverage-files: coverage.xml
       coverage-flags: python,image
+
+  # Upstream rebuilds postgres:19-alpine in place under the same tag. On the weekly run this job fails
+  # while main pins anything but the build the tag points to now, until the bump is merged and
+  # released (README: How long a base rebuild may wait). `just lint` refuses a ci.yml without it.
+  base-current:
+    name: Pinned base is the current postgres:19-alpine
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker buildx imagetools inspect --raw "$(python3 scripts/image_inputs.py tag)" | python3 scripts/image_inputs.py current
