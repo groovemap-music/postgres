@@ -9,7 +9,7 @@
 #
 # The base is pinned by the manifest digest groovemap-music/deployment reviewed for its postgres
 # service; Dependabot's docker ecosystem bumps the tag and digest together.
-FROM postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+FROM postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 
 # pgvector, built from source at a release tag and verified against that tag's commit, so a moved
 # tag fails the build instead of shipping different code. OPTFLAGS="" drops pgvector's default
