@@ -28,6 +28,17 @@ The Dockerfile is the lock file:
 - the BuildKit frontend, `docker/dockerfile:1`, by digest on the `# syntax=` line. Dependabot's
   docker ecosystem reads `FROM` lines only, so the weekly CI run checks this one too.
 
+The image's labels record its base: `org.opencontainers.image.base.name` is the `FROM` line's
+reference (`docker.io/library/postgres:19-alpine`) and `org.opencontainers.image.base.digest` its
+digest. Dependabot rewrites only the `FROM` line, so `just check` fails on its pull request until
+both labels match it again, and names the fix: `just sync-base-labels` (offline) rewrites them from
+the `FROM` line in place, and a second run changes nothing. `org.opencontainers.image.licenses` is this
+project's own license, MIT (`LICENSE`, `pyproject.toml`), and `dist/sbom.json` and
+`dist/THIRD_PARTY_NOTICES.json` state the same; PostgreSQL's and pgvector's PostgreSQL License are on
+their own components there and in `NOTICE`, and the base's Alpine packages are in BuildKit's SBOM.
+`just image` passes the commit and its commit time, as the release does, so a local build has no
+empty `created` or `revision` label, and it fails if the built image's labels are wrong.
+
 `just check` refuses a Dockerfile that drops any of these pins, leaves the base, adds a second build stage
 or RUN layer, uses any instruction but `FROM`, `ARG`, `RUN` and `LABEL` (in any case), or lets the
 one RUN do more than build pgvector (no `||`, `;` or pipes, and only the pinned build tools
@@ -43,7 +54,8 @@ packaging changes: PostgreSQL 19.0 was rebuilt on 2026-12-08 (Alpine 3.25) and a
 A rebuild waits **at most 14 days** from upstream's build to a published release of this image:
 
 1. Dependabot proposes the digest bump on its weekly Monday run, so within 7 days.
-2. Within 7 days after that, the bump is merged, proved with `just image` and `just collation-proof`
+2. Within 7 days after that, the bump gets its base labels (`just sync-base-labels`, committed to
+   Dependabot's branch), is merged, proved with `just image` and `just collation-proof`
    (CI's install and integration steps run them: the image is built and smoked once, then reused), and released as the next `v19.x.y` revision.
 
 The weekly scheduled CI run also runs the `base-current` job (`just base-current` locally, read-only
@@ -65,13 +77,15 @@ checks that `SHOW server_version` is the MAJOR.MINOR in `pyproject.toml`'s versi
 1. Check out the Dependabot branch and run `just bump-postgres <MAJOR.MINOR>` with the version CI
    printed (offline). It sets the version to `<MAJOR.MINOR>.0` in `pyproject.toml`, in `uv.lock`'s
    entry for this project and in "Using it" below, and adds a `CHANGELOG.md` Unreleased entry naming
-   the base digest. Then it checks the lock (`uv lock --check --offline`) and the README.
+   the base digest, and sets the Dockerfile's two `org.opencontainers.image.base.*` labels to the
+   new `FROM` line (what `just sync-base-labels` does). Then it checks the lock
+   (`uv lock --check --offline`) and the README.
 2. Commit the change to the same pull request and push. `just image` (CI's install step) passes once the version matches.
 3. Release it as `v<MAJOR.MINOR>.0` (tagging needs operator approval).
 
 The recipe refuses a new major (a `pg_upgrade` migration, not a bump), a minor no newer than the
 current one, and a Dockerfile whose base is another major. A digest bump that stays on the same minor
-fails nothing here; it is released as the next revision. `release/18` has no recipe until it is
+needs only `just sync-base-labels`, committed to Dependabot's branch; it is released as the next revision. `release/18` has no recipe until it is
 ported there, so on that branch make the same four edits by hand.
 
 ## Pins Dependabot cannot see

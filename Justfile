@@ -84,6 +84,11 @@ bump-postgres version:
     uv run python scripts/readme_usage.py check
     uv run python scripts/image_inputs.py postgres-version
 
+# Offline: after a Dependabot base bump (which rewrites only the FROM line), sets the base.name and
+# base.digest labels to the FROM line in place; a second run changes nothing.
+sync-base-labels:
+    uv run python scripts/image_inputs.py sync-labels
+
 audit:
     uv run pip-audit
 

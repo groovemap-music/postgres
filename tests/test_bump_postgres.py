@@ -27,7 +27,7 @@ def _scratch(tmp_path: Path, version: str = "19.0.2") -> Path:
     root = tmp_path / "repo"
     (root / ".github/workflows").mkdir(parents=True)
     (root / "control").mkdir()
-    for name in ("Dockerfile", "NOTICE", "CHANGELOG.md", "justfile", "control/Dockerfile", ".github/workflows/release.yml"):
+    for name in ("Dockerfile", "NOTICE", "CHANGELOG.md", "Justfile", "control/Dockerfile", ".github/workflows/release.yml"):
         shutil.copy(ROOT / name, root / name)
     current = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     for name in ("pyproject.toml", "uv.lock", "README.md"):
@@ -114,3 +114,26 @@ def test_the_justfile_recipe_runs_the_bump_and_checks_the_lock() -> None:
     assert "uv run python scripts/bump_postgres.py {{version}}" in recipe
     assert "uv lock --check --offline" in recipe
     assert "uv run python scripts/readme_usage.py check" in recipe
+
+
+def test_a_dependabot_minor_bump_also_syncs_the_base_labels(tmp_path: Path) -> None:
+    # Dependabot's pull request rewrites only the FROM line, so the base labels name the old build
+    # and `just check` fails; the bump sets them with the version, and refuses nothing for it.
+    root = _scratch(tmp_path)
+    old = image_inputs.check(root).base_digest
+    bumped = (root / "Dockerfile").read_text().replace(f"@sha256:{old}\n", f"@sha256:{'d' * 64}\n")
+    (root / "Dockerfile").write_text(bumped)
+    with pytest.raises(AssertionError, match="just sync-base-labels"):
+        image_inputs.check(root)
+    done = bump_postgres.bump(root, "19.1", TAGS)
+    assert "Dockerfile" in done.files
+    assert image_inputs.check(root).base_digest == "d" * 64
+    assert image_inputs.labels((root / "Dockerfile").read_text())["org.opencontainers.image.base.digest"] == f"sha256:{'d' * 64}"
+    assert image_inputs.sync_labels((root / "Dockerfile").read_text()) == (root / "Dockerfile").read_text()
+
+
+def test_a_bump_whose_labels_already_match_leaves_the_dockerfile_alone(tmp_path: Path) -> None:
+    root = _scratch(tmp_path)
+    before = (root / "Dockerfile").read_text()
+    assert "Dockerfile" not in bump_postgres.bump(root, "19.1", TAGS).files
+    assert (root / "Dockerfile").read_text() == before

@@ -8,7 +8,9 @@ This makes that edit, the same way every time:
 - pyproject.toml's version becomes MAJOR.MINOR.0, the first revision of the new minor;
 - uv.lock's entry for this project names the same version;
 - README.md's "Using it" names v<version>, the next release (`readme_usage.py check` requires it);
-- CHANGELOG.md's Unreleased section gets an entry naming the base digest that ships the minor.
+- CHANGELOG.md's Unreleased section gets an entry naming the base digest that ships the minor;
+- the Dockerfile's base.name and base.digest labels are set to its FROM line (`just sync-base-labels`),
+  since Dependabot's pull request rewrote only that line.
 
 It refuses another major (that is a pg_upgrade migration, not a bump), a minor that is not newer than
 the current one, and a Dockerfile whose base is not the major being bumped. Every file is edited in
@@ -73,7 +75,9 @@ def plan(root: Path, target: str, tags: list[str]) -> Bump:
         f"PostgreSQL {target} is another major than {old_postgres}: a move between majors is a pg_upgrade migration, not a bump (`just collation-proof`)"
     )
     assert minor > old_minor, f"pyproject.toml's version {old} already carries PostgreSQL {old_postgres}; {target} is not a newer minor"
-    inputs = image_inputs.check(root)
+    dockerfile = (root / "Dockerfile").read_text()
+    synced = image_inputs.sync_labels(dockerfile)
+    inputs = image_inputs.check(root, dockerfile=synced)
     assert inputs.base_tag.split(".")[0].split("-")[0] == str(major), f"the Dockerfile's base {inputs.base_tag} is not PostgreSQL {major}"
     new = f"{target}.0"
 
@@ -92,6 +96,8 @@ def plan(root: Path, target: str, tags: list[str]) -> Bump:
         .replace(f"`v{old}`", f"`v{new}`"),
         "CHANGELOG.md": _unreleased(changelog, changelog_entry(target, old_postgres, new, inputs.base_reference)),
     }
+    if synced != dockerfile:
+        files["Dockerfile"] = synced
     verify(files, new, target, workflow, tags)
     return Bump(old, new, files)
 

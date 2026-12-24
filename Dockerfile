@@ -33,9 +33,14 @@ ARG BUILD_DATE
 ARG VCS_REF
 ARG VERSION
 
+# base.name and base.digest restate the FROM line, which Dependabot bumps alone: `just check` fails
+# until they match it again, naming the values. licenses is this project's own license (LICENSE,
+# pyproject.toml); PostgreSQL's, pgvector's and the Alpine packages' are in NOTICE and the SBOMs.
 LABEL org.opencontainers.image.title="groovemap-postgres" \
       org.opencontainers.image.description="Official postgres:19-alpine with pgvector, for GrooveMap" \
-      org.opencontainers.image.licenses="MIT AND PostgreSQL" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.base.name="docker.io/library/postgres:19-alpine" \
+      org.opencontainers.image.base.digest="sha256:13bce259ad07db8cc889c7b393bcaef807dd1a3d0d858dfcbbd22d42ac12f357" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.version="${VERSION}" \
