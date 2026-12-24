@@ -14,6 +14,11 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 # against the previous base, not against itself. On main, or without that ref, it is the current base.
 old="${BASELINE_IMAGE:-$(python3 "${root}/scripts/image_inputs.py" baseline "${COLLATION_BASELINE_REF:-origin/main}")}"
 new="${IMAGE:-groovemap-postgres:local}"
+# The proof never builds: it reads the image `just image` built (CI builds it once, in the install step).
+if ! docker image inspect "${new}" >/dev/null 2>&1; then
+    echo "FAIL: image ${new} is not present locally; run \`just image\` first" >&2
+    exit 1
+fi
 out="${COLLATION_PROOF_DIR:-${root}/dist/collation-proof}"
 volume="groovemap-postgres-collation-$$"
 mkdir -p "${out}"

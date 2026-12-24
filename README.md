@@ -44,7 +44,7 @@ A rebuild waits **at most 14 days** from upstream's build to a published release
 
 1. Dependabot proposes the digest bump on its weekly Monday run, so within 7 days.
 2. Within 7 days after that, the bump is merged, proved with `just image` and `just collation-proof`
-   (CI's integration job runs both), and released as the next `v19.x.y` revision.
+   (CI's install and integration steps run them: the image is built and smoked once, then reused), and released as the next `v19.x.y` revision.
 
 The weekly scheduled CI run also runs the `base-current` job (`just base-current` locally, read-only
 network). It reads the index `postgres:19-alpine` points to from the registry and fails while the
@@ -66,8 +66,7 @@ checks that `SHOW server_version` is the MAJOR.MINOR in `pyproject.toml`'s versi
    printed (offline). It sets the version to `<MAJOR.MINOR>.0` in `pyproject.toml`, in `uv.lock`'s
    entry for this project and in "Using it" below, and adds a `CHANGELOG.md` Unreleased entry naming
    the base digest. Then it checks the lock (`uv lock --check --offline`) and the README.
-2. Commit the change to the same pull request and push. `just image` (CI's image and integration
-   jobs) passes once the version matches.
+2. Commit the change to the same pull request and push. `just image` (CI's install step) passes once the version matches.
 3. Release it as `v<MAJOR.MINOR>.0` (tagging needs operator approval).
 
 The recipe refuses a new major (a `pg_upgrade` migration, not a bump), a minor no newer than the

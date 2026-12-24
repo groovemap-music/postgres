@@ -35,7 +35,9 @@ FAKE_DOCKER = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_DIR}/calls"
 case "$1" in
     image)
-        if [[ "$3" == *@sha256:* ]]; then cat "${FAKE_DIR}/base.json"; else cat "${FAKE_DIR}/image.json"; fi ;;
+        if [[ "$3" == *@sha256:* ]]; then cat "${FAKE_DIR}/base.json"
+        elif [[ -e "${FAKE_DIR}/no-image" ]]; then echo "Error: No such image: $3" >&2; exit 1
+        else cat "${FAKE_DIR}/image.json"; fi ;;
     inspect) echo "${FAKE_RUNNING}" ;;
     logs) echo "FAKE-LOG database system is shut down" ;;
     exec)
@@ -210,3 +212,31 @@ def test_another_major_fails_as_a_migration_not_a_bump(fake: Path) -> None:
     assert f"PostgreSQL {major + 1} is another major" in result.stderr
     assert "just bump-postgres" not in result.stderr
     assert not (fake / "sql").exists()
+
+
+def test_skip_build_without_the_image_fails_naming_the_recipe(fake: Path) -> None:
+    (fake / "no-image").write_text("")
+    result = _smoke(fake)
+    assert result.returncode == 1
+    assert "groovemap-postgres:test is not present locally" in result.stderr
+    assert "just image" in result.stderr
+    assert not (fake / "sql").exists()
+
+
+def test_collation_proof_never_builds_and_fails_clearly_without_the_image(fake: Path) -> None:
+    (fake / "no-image").write_text("")
+    env = {
+        **os.environ,
+        "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "IMAGE": "groovemap-postgres:test",
+        "BASELINE_IMAGE": "postgres:19-alpine",
+        "FAKE_DIR": str(fake),
+        "COLLATION_PROOF_DIR": str(fake / "out"),
+    }
+    assert BASH
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(ROOT / "scripts/collation-proof.sh")], cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=60
+    )
+    assert result.returncode == 1
+    assert "groovemap-postgres:test is not present locally" in result.stderr
+    assert _calls(fake, "build") == 0

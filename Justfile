@@ -103,6 +103,8 @@ build:
 image:
     IMAGE={{image_tag}} bash scripts/smoke-image.sh
 
+# CI's install step: the image is this repository's built artifact, so installing it is building and smoking it, once.
+# `collation-proof` then reuses that image; CI's image-command stays empty.
 install-check: image
 
 # Opens a data directory initialised under the pinned base with the locally built image and proves
