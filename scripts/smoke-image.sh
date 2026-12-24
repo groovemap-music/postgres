@@ -55,8 +55,15 @@ fi
 # The release version's MAJOR.MINOR is the PostgreSQL release the base actually ships.
 want_postgres="$(python3 scripts/image_inputs.py postgres-version)"
 have_postgres="$(docker exec "${container}" psql -U postgres -d groovemap -Atc 'SHOW server_version' | cut -d' ' -f1)"
+# A base that moved to a new minor (Dependabot bumps only the digest) fails here until the version
+# metadata follows: `just bump-postgres` makes that edit. A new major is a migration, not a bump.
 if [[ "${have_postgres}" != "${want_postgres}" ]]; then
     echo "the image runs PostgreSQL ${have_postgres}, but pyproject's version says ${want_postgres}" >&2
+    if [[ "${have_postgres%%.*}" == "${want_postgres%%.*}" ]]; then
+        echo "run: just bump-postgres ${have_postgres}   (sets the version, uv.lock, README.md and a CHANGELOG.md entry)" >&2
+    else
+        echo "PostgreSQL ${have_postgres%%.*} is another major: a move between majors is a pg_upgrade migration, not a version bump (just collation-proof)" >&2
+    fi
     exit 1
 fi
 

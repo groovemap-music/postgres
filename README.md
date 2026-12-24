@@ -55,6 +55,26 @@ rather than starting the wait again. It checks main's pin; cutting the release i
 operator's step. `just lint` refuses a `ci.yml` without it. `release/18` keeps the same window for
 `postgres:18-alpine` through its own Dependabot entry; the scheduled run covers `main` only.
 
+## A Dependabot bump to a new PostgreSQL minor
+
+When upstream's `postgres:19-alpine` moves to a new minor (19.0 to 19.1, often a security release),
+Dependabot's pull request changes only the base digest. Its CI goes red on purpose: `just image`
+checks that `SHOW server_version` is the MAJOR.MINOR in `pyproject.toml`'s version, and fails with
+`run: just bump-postgres 19.1` naming the version the image runs. The named step is:
+
+1. Check out the Dependabot branch and run `just bump-postgres <MAJOR.MINOR>` with the version CI
+   printed (offline). It sets the version to `<MAJOR.MINOR>.0` in `pyproject.toml`, in `uv.lock`'s
+   entry for this project and in "Using it" below, and adds a `CHANGELOG.md` Unreleased entry naming
+   the base digest. Then it checks the lock (`uv lock --check --offline`) and the README.
+2. Commit the change to the same pull request and push. `just image` (CI's image and integration
+   jobs) passes once the version matches.
+3. Release it as `v<MAJOR.MINOR>.0` (tagging needs operator approval).
+
+The recipe refuses a new major (a `pg_upgrade` migration, not a bump), a minor no newer than the
+current one, and a Dockerfile whose base is another major. A digest bump that stays on the same minor
+fails nothing here; it is released as the next revision. `release/18` has no recipe until it is
+ported there, so on that branch make the same four edits by hand.
+
 ## Pins Dependabot cannot see
 
 pgvector is fetched with `git clone`, and the `# syntax=` frontend is a parser directive, so neither
@@ -187,6 +207,7 @@ just base-current     # network, read-only: is the pinned base the build postgre
 just image            # build locally (never pushed) and smoke-test a disposable container
 just collation-proof  # needs `just image` first; proves collation is unchanged
 just release-dry-run  # release evidence in dist/, without publishing
+just bump-postgres 19.1  # offline: carry a base's new PostgreSQL minor into the version (see above)
 just hygiene --base origin/main  # publication hygiene on its own (a repository extension, see below)
 ```
 
