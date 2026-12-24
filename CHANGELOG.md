@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `just bump-postgres <MAJOR.MINOR>` carries a base's new PostgreSQL minor into the version
+  metadata: it sets `pyproject.toml`, `uv.lock` and the README's tag to `<MAJOR.MINOR>.0`, adds a
+  CHANGELOG entry naming the base digest, and checks the result; it refuses a new major or an older
+  minor. `just image` still fails while `SHOW server_version` differs from the version (the
+  tripwire stays), and its message now names the recipe and the exact version to pass. Before, each
+  Dependabot base bump to a new minor stayed red until someone made the edit by hand. The README's
+  "A Dependabot bump to a new PostgreSQL minor" is the named step.
+
 - The README's "Using it" now shows how to get and run the image: `docker pull` of the current tag,
   a `docker run` and a Compose service with the two `-c` settings, and the `gh attestation verify`
   that checks the published attestation (signed by automation's reusable release workflow, so

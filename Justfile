@@ -74,6 +74,15 @@ pgvector-current:
 syntax-current:
     docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py syntax-tag)" | uv run python scripts/image_inputs.py syntax-current
 
+# Offline: after a base bump to a new PostgreSQL minor (`just image` names the version), sets the
+# version to <MAJOR.MINOR>.0 in pyproject.toml, uv.lock and README.md, adds a CHANGELOG.md entry, and
+# checks the result. Refuses a new major or an older minor.
+bump-postgres version:
+    uv run python scripts/bump_postgres.py {{version}}
+    uv lock --check --offline
+    uv run python scripts/readme_usage.py check
+    uv run python scripts/image_inputs.py postgres-version
+
 audit:
     uv run pip-audit
 

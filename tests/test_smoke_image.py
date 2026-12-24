@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import bump_postgres
 import image_inputs
 
 
@@ -73,8 +74,12 @@ def fake(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _smoke(fake: Path, *, tcp: str = "ready", running: str = "true") -> subprocess.CompletedProcess[str]:
+def _smoke(
+    fake: Path, *, tcp: str = "ready", running: str = "true", root: Path = ROOT, server_version: str | None = None
+) -> subprocess.CompletedProcess[str]:
     assert BASH
+    if server_version is None:
+        server_version = image_inputs.postgres_version(image_inputs.release_version(root))
     env = {
         **os.environ,
         "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ['PATH']}",
@@ -83,9 +88,9 @@ def _smoke(fake: Path, *, tcp: str = "ready", running: str = "true") -> subproce
         "FAKE_DIR": str(fake),
         "FAKE_TCP": tcp,
         "FAKE_RUNNING": running,
-        "FAKE_SERVER_VERSION": image_inputs.postgres_version(image_inputs.release_version()),
+        "FAKE_SERVER_VERSION": server_version,
     }
-    return subprocess.run([BASH, str(SCRIPT)], cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=60)  # noqa: S603
+    return subprocess.run([BASH, str(root / "scripts/smoke-image.sh")], cwd=root, env=env, capture_output=True, text=True, check=False, timeout=60)  # noqa: S603
 
 
 def _calls(fake: Path, needle: str) -> int:
@@ -157,3 +162,40 @@ def test_a_wrong_answer_fails(fake: Path, broken: Callable[[list[str]], list[str
     result = _smoke(fake)
     assert result.returncode == 1, why
     assert "smoke mismatch" in result.stderr
+
+
+def _scratch_tree(tmp_path: Path) -> Path:
+    """A copy of what the smoke script and `just bump-postgres` read, at this tree's version."""
+    root = tmp_path / "repo"
+    shutil.copytree(ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    (root / ".github/workflows").mkdir(parents=True)
+    for name in ("Dockerfile", "NOTICE", "pyproject.toml", "uv.lock", "README.md", "CHANGELOG.md", ".github/workflows/release.yml"):
+        shutil.copy(ROOT / name, root / name)
+    return root
+
+
+def test_a_new_minor_fails_naming_the_bump_and_passes_after_it(fake: Path, tmp_path: Path) -> None:
+    # Dependabot moves the base to the next minor (only the digest changes): the tripwire fails and
+    # names the recipe and the version to pass; after `just bump-postgres` that check passes.
+    (fake / "output").write_text(_expected(fake))
+    root = _scratch_tree(tmp_path)
+    major, minor = image_inputs.postgres_version(image_inputs.release_version(root)).split(".")
+    newer = f"{major}.{int(minor) + 1}"
+    before = _smoke(fake, root=root, server_version=newer)
+    assert before.returncode == 1
+    assert f"the image runs PostgreSQL {newer}, but pyproject's version says {major}.{minor}" in before.stderr
+    assert f"run: just bump-postgres {newer} " in before.stderr
+    tags = [f"v{major}.{minor}.0"]
+    bump_postgres.bump(root, newer, tags)
+    after = _smoke(fake, root=root, server_version=newer)
+    assert after.returncode == 0, after.stderr
+    assert after.stdout.splitlines()[-1].startswith("ok: groovemap-postgres:test has pgvector ")
+
+
+def test_another_major_fails_as_a_migration_not_a_bump(fake: Path) -> None:
+    major = int(image_inputs.postgres_version(image_inputs.release_version()).split(".")[0])
+    result = _smoke(fake, server_version=f"{major + 1}.0")
+    assert result.returncode == 1
+    assert f"PostgreSQL {major + 1} is another major" in result.stderr
+    assert "just bump-postgres" not in result.stderr
+    assert not (fake / "sql").exists()
