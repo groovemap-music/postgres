@@ -5,8 +5,9 @@
 # the pinned pgvector release and pg_stat_statements install, an HNSW index is used and returns
 # the same nearest rows as an exact sequential scan, pg_stat_statements records ordinary statements
 # while track_utility=off keeps utility statements (ALTER ROLE ... PASSWORD) out of it, text orders
-# by musl's rules, pgvector's license ships, no build toolchain is left behind, and the image is its
-# pinned base plus one layer with the base's config. Removes its container on every exit.
+# by musl's rules, pgvector's license ships, no build toolchain is left behind, the image is its
+# pinned base plus one layer with the base's config, and its labels name that base. Removes its
+# container on every exit.
 set -euo pipefail
 
 image="${IMAGE:-groovemap-postgres:local}"
@@ -15,7 +16,11 @@ cleanup() { docker rm --force --volumes "${container}" >/dev/null 2>&1 || true; 
 trap cleanup EXIT
 
 if [[ "${SKIP_BUILD:-}" != 1 ]]; then
-    docker build --tag "${image}" --build-arg VERSION="local" .
+    # The build arguments the release passes, so a local build has no empty label: the commit's time
+    # (not the clock's, so a rebuild of one commit is labelled the same) and the commit.
+    revision="$(git rev-parse HEAD)"
+    created="$(git show -s --format=%cI "${revision}")"
+    docker build --tag "${image}" --build-arg BUILD_DATE="${created}" --build-arg VCS_REF="${revision}" --build-arg VERSION="local" .
 fi
 
 # The image is the pinned base plus the one pgvector layer, with the base's config: the Dockerfile
@@ -30,6 +35,8 @@ if ! docker image inspect "${image}" >"${inspected}/image.json" 2>/dev/null; the
     exit 1
 fi
 python3 scripts/image_inputs.py compare-base "${inspected}/base.json" "${inspected}/image.json"
+# Its labels name that base and the project's license, and none of created, revision and version is empty.
+python3 scripts/image_inputs.py image-labels "${inspected}/image.json"
 
 docker run --detach --name "${container}" \
     --env POSTGRES_PASSWORD=smoke --env POSTGRES_DB=groovemap \

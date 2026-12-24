@@ -57,8 +57,19 @@ esac
 """
 
 
-def _image(layers: list[str]) -> dict[str, object]:
-    return {"RootFS": {"Layers": layers}, "Config": {"Entrypoint": ["docker-entrypoint.sh"], "Labels": {}}}
+def _image(layers: list[str], labels: dict[str, str] | None = None) -> dict[str, object]:
+    return {"RootFS": {"Layers": layers}, "Config": {"Entrypoint": ["docker-entrypoint.sh"], "Labels": labels or {}}}
+
+
+def _labels() -> dict[str, str]:
+    """The labels a correct build carries: what `just image` passes and the Dockerfile sets."""
+    return {
+        **image_inputs.check().base_labels,
+        "org.opencontainers.image.licenses": image_inputs.project_license(),
+        "org.opencontainers.image.created": "2026-12-24T12:00:00+00:00",
+        "org.opencontainers.image.revision": "a" * 40,
+        "org.opencontainers.image.version": "local",
+    }
 
 
 @pytest.fixture
@@ -70,14 +81,14 @@ def fake(tmp_path: Path) -> Path:
     for tool in bin_dir.iterdir():
         tool.chmod(0o755)
     (tmp_path / "base.json").write_text(json.dumps([_image(["a"])]))
-    (tmp_path / "image.json").write_text(json.dumps([_image(["a", "b"])]))
+    (tmp_path / "image.json").write_text(json.dumps([_image(["a", "b"], _labels())]))
     (tmp_path / "output").write_text("")
     (tmp_path / "calls").write_text("")
     return tmp_path
 
 
 def _smoke(
-    fake: Path, *, tcp: str = "ready", running: str = "true", root: Path = ROOT, server_version: str | None = None
+    fake: Path, *, tcp: str = "ready", running: str = "true", root: Path = ROOT, server_version: str | None = None, build: bool = False
 ) -> subprocess.CompletedProcess[str]:
     assert BASH
     if server_version is None:
@@ -85,7 +96,7 @@ def _smoke(
     env = {
         **os.environ,
         "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ['PATH']}",
-        "SKIP_BUILD": "1",
+        "SKIP_BUILD": "" if build else "1",
         "IMAGE": "groovemap-postgres:test",
         "FAKE_DIR": str(fake),
         "FAKE_TCP": tcp,
@@ -240,3 +251,35 @@ def test_collation_proof_never_builds_and_fails_clearly_without_the_image(fake: 
     assert result.returncode == 1
     assert "groovemap-postgres:test is not present locally" in result.stderr
     assert _calls(fake, "build") == 0
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603, S607
+
+
+def test_a_local_build_passes_the_commit_and_its_time(fake: Path) -> None:
+    # Before, `just image` passed only VERSION, so created and revision were empty labels.
+    (fake / "output").write_text(_expected(fake))
+    result = _smoke(fake, build=True)
+    assert result.returncode == 0, result.stderr
+    builds = [line for line in (fake / "calls").read_text().splitlines() if line.startswith("build ")]
+    revision = _git("rev-parse", "HEAD")
+    assert builds == [
+        f"build --tag groovemap-postgres:test --build-arg BUILD_DATE={_git('show', '-s', '--format=%cI', revision)} "
+        f"--build-arg VCS_REF={revision} --build-arg VERSION=local ."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"org.opencontainers.image.base.digest": ""}, "base.digest=''"),
+        ({"org.opencontainers.image.revision": ""}, "revision label is empty"),
+    ],
+)
+def test_an_image_with_wrong_labels_fails_before_it_starts(fake: Path, change: dict[str, str], message: str) -> None:
+    (fake / "image.json").write_text(json.dumps([_image(["a", "b"], {**_labels(), **change})]))
+    result = _smoke(fake)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert _calls(fake, "run ") == 0

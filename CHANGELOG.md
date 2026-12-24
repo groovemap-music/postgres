@@ -81,6 +81,14 @@
   Dockerfile disagree.
 - Every image reference in the scripts, the Justfile and the workflows must carry a `@sha256`
   digest, except the documented local build; `just lint` refuses an unpinned one.
+- The image records its base and states one license. It now carries
+  `org.opencontainers.image.base.name` and `org.opencontainers.image.base.digest` (the `FROM` line's
+  reference and digest), and `just check` fails when they disagree with the `FROM` line, so a
+  Dependabot bump must set them too. Its `org.opencontainers.image.licenses` label is `MIT`, this
+  project's license, as `dist/sbom.json` and `dist/THIRD_PARTY_NOTICES.json` already said (it read
+  `MIT AND PostgreSQL`); all three now come from `pyproject.toml`'s license and `just check` holds the
+  label to it. `just image` passes the commit and its commit time, so a local build's `created` and
+  `revision` labels are no longer empty, and it fails when the built image's labels are wrong.
 - CHANGELOG.md called the 18.7.0 base bump unreleased although v18.7.0 shipped from `release/18`; it
   now has that entry, and v19.0.1 and v19.0.2 no longer use a "Release notes" heading the other
   entries lack.

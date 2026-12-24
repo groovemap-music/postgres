@@ -6,6 +6,8 @@ any of those pins; `current` (fed the tag's index from the registry, weekly in C
 that is no longer the build its tag points to; `pgvector-current` (fed `git ls-remote --tags` of
 pgvector, weekly in CI) refuses a pgvector pin that is not the newest release or not its tag's
 commit; `syntax-current` does for the `# syntax=` frontend what `current` does for the base;
+`check` also holds the base labels to the FROM line and the licenses label to pyproject.toml's
+license, and `image-labels` holds a built image's labels to the same values;
 `release` writes the release evidence the reusable
 release workflow attests (the inputs record, a third-party notice, a CycloneDX SBOM and SHA256SUMS)
 from the same values.
@@ -19,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -59,6 +62,14 @@ PLATFORMS = ("linux/amd64", "linux/arm64")
 INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
 CREATED = "org.opencontainers.image.created"
 IMAGE_VERSION = "org.opencontainers.image.version"
+REVISION = "org.opencontainers.image.revision"
+LICENSES = "org.opencontainers.image.licenses"
+# The base the image is built on, as the OCI annotations name it: the FROM line's reference without
+# its digest, fully qualified, and the digest it pins. Dependabot rewrites only the FROM line, so
+# `check` holds these labels to it; a bump that leaves them behind fails there, naming the values.
+BASE_NAME = "org.opencontainers.image.base.name"
+BASE_DIGEST = "org.opencontainers.image.base.digest"
+BASE_REGISTRY = "docker.io/library"
 
 
 @dataclass(frozen=True)
@@ -72,6 +83,11 @@ class ImageInputs:
     @property
     def base_reference(self) -> str:
         return f"{self.base_repository}:{self.base_tag}@sha256:{self.base_digest}"
+
+    @property
+    def base_labels(self) -> dict[str, str]:
+        """The org.opencontainers.image.base.* labels the FROM line implies."""
+        return {BASE_NAME: f"{BASE_REGISTRY}/{self.base_repository}:{self.base_tag}", BASE_DIGEST: f"sha256:{self.base_digest}"}
 
 
 def parse(dockerfile: str, *, any_major: bool = False) -> ImageInputs:
@@ -175,6 +191,63 @@ def check_build_recipe(dockerfile: str) -> None:
     check_run_commands(run)
 
 
+def labels(dockerfile: str) -> dict[str, str]:
+    """Every LABEL the Dockerfile sets, key to value as written (an ARG reference stays `${NAME}`)."""
+    found: dict[str, str] = {}
+    for keyword, arguments in instructions(dockerfile):
+        if keyword != "LABEL":
+            continue
+        for pair in shlex.split(arguments):
+            key, equals, value = pair.partition("=")
+            assert equals, f"LABEL is written key=value; found {pair[:40]!r}"
+            assert key not in found, f"LABEL {key} is set twice"
+            found[key] = value
+    return found
+
+
+def project_license(root: Path = ROOT) -> str:
+    """The license of this repository's own source and image packaging: pyproject.toml's, one SPDX expression.
+
+    LICENSE is MIT, and NOTICE says so. The label, the SBOM's metadata component and the third-party
+    notice all describe this project, so all three use this one value; PostgreSQL's and pgvector's
+    licenses are recorded on their own components, and the base's Alpine packages in BuildKit's SBOM.
+    """
+    found = tomllib.loads((root / "pyproject.toml").read_text())["project"].get("license")
+    assert isinstance(found, str) and found.strip(), "pyproject.toml must state the project's license as an SPDX expression"
+    return found
+
+
+def check_labels(dockerfile: str, inputs: ImageInputs, license_expression: str) -> None:
+    """The base labels name the base the FROM line pins, and the licenses label is the project's license."""
+    found = labels(dockerfile)
+    for key, want in inputs.base_labels.items():
+        have = found.get(key)
+        assert have == want, (
+            f"LABEL {key} is {have!r}, but the FROM line pins {inputs.base_reference}: set it to {want!r} (Dependabot bumps only the FROM line)"
+        )
+    have = found.get(LICENSES)
+    assert have == license_expression, (
+        f"LABEL {LICENSES} is {have!r}, but pyproject.toml licenses this project as {license_expression!r}; "
+        "the label, sbom.json and THIRD_PARTY_NOTICES.json all state that one expression"
+    )
+
+
+def check_image_labels(image: dict[str, Any], inputs: ImageInputs, license_expression: str) -> str:
+    """A summary line if a built image (one `docker image inspect` entry) carries the labels it should, else an AssertionError.
+
+    The base labels must name the pinned base, the licenses label the project's license, and the
+    created, revision and version labels must not be empty: `just image` passes the commit's time and
+    the commit, as the release does.
+    """
+    found = image["Config"].get("Labels") or {}
+    want = {**inputs.base_labels, LICENSES: license_expression}
+    wrong = [f"{key}={found.get(key)!r} (want {value!r})" for key, value in want.items() if found.get(key) != value]
+    empty = [key for key in (CREATED, REVISION, IMAGE_VERSION) if not str(found.get(key) or "").strip()]
+    assert not wrong, "the image's labels do not match the Dockerfile's pins: " + "; ".join(wrong)
+    assert not empty, f"the image's {', '.join(empty)} label{'s are' if len(empty) > 1 else ' is'} empty: build it with `just image`"
+    return f"ok: the image's labels name its base {found[BASE_NAME]}@{found[BASE_DIGEST]}, license {found[LICENSES]}, revision {found[REVISION]}"
+
+
 def compare_base(base: dict[str, Any], image: dict[str, Any]) -> str:
     """A summary line if `image` is `base` plus exactly one layer and the same config, else an AssertionError.
 
@@ -271,6 +344,7 @@ def check(root: Path = ROOT) -> ImageInputs:
     syntax(dockerfile)
     check_build_recipe(dockerfile)
     check_notice((root / "NOTICE").read_text(), inputs)
+    check_labels(dockerfile, inputs, project_license(root))
     control((root / CONTROL_FILE).read_text())
     check_image_pins(root)
     return inputs
@@ -412,10 +486,10 @@ def postgres_version(version: str) -> str:
     return match["postgres"]
 
 
-def notices(inputs: ImageInputs) -> dict[str, object]:
+def notices(inputs: ImageInputs, license_expression: str) -> dict[str, object]:
     return {
         "image": "ghcr.io/groovemap-music/postgres",
-        "license": "MIT",
+        "license": license_expression,
         "components": [
             {
                 "name": "PostgreSQL (official Docker image)",
@@ -434,7 +508,12 @@ def notices(inputs: ImageInputs) -> dict[str, object]:
     }
 
 
-def sbom(inputs: ImageInputs, version: str) -> dict[str, object]:
+def cyclonedx_license(expression: str) -> dict[str, object]:
+    """A CycloneDX license choice: a single SPDX identifier as `license.id`, a compound one as `expression`."""
+    return {"license": {"id": expression}} if re.fullmatch(r"[A-Za-z0-9.+-]+", expression) else {"expression": expression}
+
+
+def sbom(inputs: ImageInputs, version: str, license_expression: str) -> dict[str, object]:
     """A CycloneDX 1.6 SBOM of the inputs this repository adds; BuildKit's SBOM covers the full image."""
     serial = hashlib.sha256(f"{version}:{inputs.base_digest}:{inputs.pgvector_commit}".encode()).hexdigest()
     return {
@@ -447,7 +526,7 @@ def sbom(inputs: ImageInputs, version: str) -> dict[str, object]:
                 "type": "container",
                 "name": "ghcr.io/groovemap-music/postgres",
                 "version": version,
-                "licenses": [{"license": {"id": "MIT"}}],
+                "licenses": [cyclonedx_license(license_expression)],
             }
         },
         "components": [
@@ -479,8 +558,8 @@ def release(version: str, root: Path = ROOT, dist: Path | None = None) -> list[P
     out.mkdir(parents=True, exist_ok=True)
     written = {
         "image-inputs.json": record,
-        "THIRD_PARTY_NOTICES.json": notices(inputs),
-        "sbom.json": sbom(inputs, version),
+        "THIRD_PARTY_NOTICES.json": notices(inputs, project_license(root)),
+        "sbom.json": sbom(inputs, version, project_license(root)),
     }
     paths = []
     for name, content in written.items():
@@ -524,6 +603,10 @@ def main(argv: list[str]) -> int:
         base, image = (json.loads(Path(name).read_text())[0] for name in argv[1:])
         print(compare_base(base, image))
         return 0
+    if argv[:1] == ["image-labels"] and len(argv) == 2:
+        inputs = check()
+        print(check_image_labels(json.loads(Path(argv[1]).read_text())[0], inputs, project_license()))
+        return 0
     if argv == ["control"]:
         check()
         print(control((ROOT / CONTROL_FILE).read_text()))
@@ -564,7 +647,8 @@ def main(argv: list[str]) -> int:
         return 0
     print(
         "usage: image_inputs.py check | base | control | tag | current < index.json | pgvector-current < ls-remote.txt"
-        " | syntax-tag | syntax-current < index.json | baseline [<ref>] | compare-base <base.json> <image.json> | postgres-version"
+        " | syntax-tag | syntax-current < index.json | baseline [<ref>] | compare-base <base.json> <image.json>"
+        " | image-labels <image.json> | postgres-version"
         " | pgvector-version | release",
         file=sys.stderr,
     )
