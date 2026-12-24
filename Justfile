@@ -18,6 +18,7 @@ format-check:
 lint:
     uv run ruff check .
     uv run python scripts/image_inputs.py check
+    python3 -I -B scripts/automation_pin.py check
 
 typecheck:
     uv run mypy
@@ -35,15 +36,16 @@ hygiene *args:
     #!/usr/bin/env bash
     set -euo pipefail
     set -- {{args}}
-    pin="$(cat .github/workflows/*.yml | sed -nE 's#^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*groovemap-music/automation/\.github/workflows/reusable-ci\.yml@([^[:space:]]+).*#\2#p' | sort -u)"
-    if [[ ! "$pin" =~ ^[0-9a-f]{40}$ ]]; then
-      echo "ERROR .github/workflows/*.yml must pin reusable-ci.yml to exactly one full commit SHA" >&2
-      exit 2
-    fi
+    # Offline: every pin must be well-formed and reusable-ci.yml pinned to exactly one commit.
+    pin="$(python3 -I -B scripts/automation_pin.py check --workflow reusable-ci.yml)"
     cache="$(git rev-parse --git-common-dir)/publication-hygiene"
     script="$cache/$pin.py"
     if [[ "${1:-}" == --fetch ]]; then
       if [[ ! -s "$script" ]]; then
+        # Before any automation code is fetched: the pin's '# vX.Y.Z' tag must peel to that commit in
+        # automation's own refs (network). The commit fetched below is the one verified here.
+        pin="$(python3 -I -B scripts/automation_pin.py verify --workflow reusable-ci.yml)"
+        script="$cache/$pin.py"
         mkdir -p "$cache"
         work="$(mktemp -d "$cache/fetch.XXXXXX")"
         trap 'rm -rf "$work"' EXIT

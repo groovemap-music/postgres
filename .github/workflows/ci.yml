@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   required:
-    uses: groovemap-music/automation/.github/workflows/reusable-ci.yml@8e00573c94eac5e4f9a5cad6b989b51f6572fde5
+    uses: groovemap-music/automation/.github/workflows/reusable-ci.yml@8e00573c94eac5e4f9a5cad6b989b51f6572fde5 # v0.1.0
     with:
       runner: ubuntu-24.04
       language: python
@@ -29,3 +29,16 @@ jobs:
       integration-command: just image && just collation-proof
       coverage-files: coverage.xml
       coverage-flags: python,image
+
+  # The caller's own check that each automation pin is the release its '# vX.Y.Z' comment names. It
+  # is not part of the reusable job, which runs the code the pin selects. Make it a required check.
+  automation-pin:
+    name: Automation pin
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/automation_pin.py verify
