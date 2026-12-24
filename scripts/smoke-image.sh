@@ -25,7 +25,10 @@ docker image inspect "${base}" >/dev/null 2>&1 || docker pull --quiet "${base}" 
 inspected="$(mktemp -d)"
 trap 'rm -rf "${inspected}"; cleanup' EXIT
 docker image inspect "${base}" >"${inspected}/base.json"
-docker image inspect "${image}" >"${inspected}/image.json"
+if ! docker image inspect "${image}" >"${inspected}/image.json" 2>/dev/null; then
+    echo "FAIL: image ${image} is not present locally; build it first with \`just image\` (SKIP_BUILD=1 reuses an existing image)" >&2
+    exit 1
+fi
 python3 scripts/image_inputs.py compare-base "${inspected}/base.json" "${inspected}/image.json"
 
 docker run --detach --name "${container}" \

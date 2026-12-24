@@ -24,9 +24,12 @@ jobs:
       license-command: just license-check
       secret-scan-command: just secret-scan
       package-command: just build
+      # The image is this repository's built artifact: its install step builds it and smokes it, once.
+      # The reusable workflow runs install, integration and image as steps of ONE job on one runner
+      # (in that order), so the integration step reuses the image the install step built, and
+      # image-command stays empty: it would run last and build and smoke the image a second time.
       install-command: just install-check
-      image-command: just image
-      integration-command: just image && just collation-proof
+      integration-command: just collation-proof
       coverage-files: coverage.xml
       coverage-flags: python,image
 

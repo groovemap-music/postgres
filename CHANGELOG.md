@@ -62,6 +62,12 @@
 
 ### Fixed
 
+- CI builds and smoke-tests the image once per run, not three times: `install-command` (`just
+  install-check`) is the one build and smoke, `integration-command` is now `just collation-proof`
+  alone and reuses that image, and `image-command` is dropped (the reusable workflow runs its steps
+  in one job, and the image step runs last). `just collation-proof` and a `SKIP_BUILD=1` smoke fail
+  naming `just image` when the image is not present locally. `tests/test_ci_builds_once.py` fails
+  if any CI step set builds the image more than once. Before, every run built it three times.
 - The Dockerfile pin policy refuses what it used to miss: instructions other than `FROM`, `ARG`, `RUN`
   and `LABEL` in any letter case, and a `RUN` that does more than the build's own commands.
   `scripts/smoke-image.sh` also checks that the built image is the pinned base plus exactly one layer,
