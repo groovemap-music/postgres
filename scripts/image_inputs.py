@@ -506,9 +506,13 @@ def main(argv: list[str]) -> int:
     if argv == ["postgres-version"]:
         print(postgres_version(release_version(ROOT)))
         return 0
+    if argv == ["pgvector-version"]:
+        print(check().pgvector_version.removeprefix("v"))
+        return 0
     print(
         "usage: image_inputs.py check | base | tag | current < index.json | pgvector-current < ls-remote.txt"
-        " | syntax-tag | syntax-current < index.json | baseline [<ref>] | compare-base <base.json> <image.json> | postgres-version | release",
+        " | syntax-tag | syntax-current < index.json | baseline [<ref>] | compare-base <base.json> <image.json> | postgres-version"
+        " | pgvector-version | release",
         file=sys.stderr,
     )
     return 2
