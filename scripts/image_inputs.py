@@ -3,7 +3,10 @@
 The Dockerfile is this repository's lock file: it pins the official postgres:19-alpine base by
 manifest digest and pgvector by release tag and commit. `check` refuses a Dockerfile that loosens
 any of those pins; `current` (fed the tag's index from the registry, weekly in CI) refuses a pin
-that is no longer the build its tag points to; `release` writes the release evidence the reusable
+that is no longer the build its tag points to; `pgvector-current` (fed `git ls-remote --tags` of
+pgvector, weekly in CI) refuses a pgvector pin that is not the newest release or not its tag's
+commit; `syntax-current` does for the `# syntax=` frontend what `current` does for the base;
+`release` writes the release evidence the reusable
 release workflow attests (the inputs record, a third-party notice, a CycloneDX SBOM and SHA256SUMS)
 from the same values.
 
@@ -40,6 +43,12 @@ FROM_LINE = re.compile(r"^FROM\s+(?P<repository>[^\s:@]+):(?P<tag>[^\s@]+)@sha25
 ARG_LINE = re.compile(r"^ARG\s+(?P<name>[A-Z_]+)=(?P<value>\S+)\s*$", re.MULTILINE)
 PGVECTOR_TAG = re.compile(r"v\d+\.\d+\.\d+")
 COMMIT = re.compile(r"[0-9a-f]{40}")
+PGVECTOR_REPOSITORY = "https://github.com/pgvector/pgvector.git"
+# One `git ls-remote --tags` line: an object, then a tag ref, peeled (`^{}`) for an annotated tag.
+LS_REMOTE_LINE = re.compile(r"(?P<object>[0-9a-f]{40})\trefs/tags/(?P<tag>[^\s^]+)(?P<peeled>\^\{\})?")
+# The BuildKit frontend the `# syntax=` directive loads, pinned by digest on the Dockerfile's first
+# line. Dependabot's docker ecosystem reads FROM lines only, so `syntax-current` checks it weekly.
+SYNTAX_LINE = re.compile(r"\A# syntax=(?P<repository>docker/dockerfile):(?P<tag>1)@sha256:(?P<digest>[0-9a-f]{64})[ \t]*\n")
 VERSION = re.compile(r"v?(?P<postgres>\d+\.\d+)\.(?P<revision>\d+)")
 
 # Upstream rebuilds postgres:19-alpine in place (Alpine updates, docker-library fixes) under the same
@@ -154,7 +163,9 @@ def check_build_recipe(dockerfile: str) -> None:
     """The image uses only FROM/ARG/RUN/LABEL; its pgvector build verifies the commit, stays portable, and leaves no toolchain."""
     check_instructions(dockerfile)
     run = next(arguments for keyword, arguments in instructions(dockerfile) if keyword == "RUN")
-    assert '--branch "${PGVECTOR_VERSION}"' in run, "pgvector must be cloned at PGVECTOR_VERSION"
+    assert f'--branch "${{PGVECTOR_VERSION}}" {PGVECTOR_REPOSITORY} ' in run, (
+        f"pgvector must be cloned at PGVECTOR_VERSION from {PGVECTOR_REPOSITORY}"
+    )
     assert 'rev-parse HEAD)" = "${PGVECTOR_COMMIT}"' in run, "the clone must be verified against PGVECTOR_COMMIT"
     assert 'OPTFLAGS=""' in run, 'pgvector must build with OPTFLAGS="" (no -march=native)'
     assert "apk add --no-cache --virtual .pgvector-build-deps" in run, "build tools are one virtual package"
@@ -200,9 +211,17 @@ def check_notice(notice: str, inputs: ImageInputs) -> None:
     )
 
 
+def syntax(dockerfile: str) -> tuple[str, str]:
+    """The `# syntax=` frontend as (reference, digest), or an AssertionError if the first line does not pin it."""
+    match = SYNTAX_LINE.match(dockerfile)
+    assert match, "the Dockerfile's first line must pin its frontend: # syntax=docker/dockerfile:1@sha256:<digest>"
+    return f"{match['repository']}:{match['tag']}", match["digest"]
+
+
 def check(root: Path = ROOT) -> ImageInputs:
     dockerfile = (root / "Dockerfile").read_text()
     inputs = parse(dockerfile)
+    syntax(dockerfile)
     check_build_recipe(dockerfile)
     check_notice((root / "NOTICE").read_text(), inputs)
     return inputs
@@ -246,14 +265,95 @@ def current(inputs: ImageInputs, index: bytes, now: datetime | None = None) -> s
     return f"ok: {inputs.base_reference} is what {inputs.base_repository}:{inputs.base_tag} points to ({release})"
 
 
+def pgvector_tags(ls_remote: str) -> dict[str, str]:
+    """Each tag's commit in `git ls-remote --tags` output, or an AssertionError on output that is not that.
+
+    An annotated tag is listed twice, its tag object and then the commit it peels to (`^{}`); a
+    lightweight tag once, as the commit. The build checks the clone's HEAD, which is the commit.
+    """
+    objects: dict[str, str] = {}
+    peeled: dict[str, str] = {}
+    for line in ls_remote.splitlines():
+        if not line.strip():
+            continue
+        match = LS_REMOTE_LINE.fullmatch(line.strip())
+        assert match, f"not a `git ls-remote --tags` line: {line[:80]!r}"
+        (peeled if match["peeled"] else objects)[match["tag"]] = match["object"]
+    assert objects, f"git ls-remote --tags {PGVECTOR_REPOSITORY} listed no tags"
+    return {**objects, **peeled}
+
+
+def release_key(tag: str) -> tuple[int, ...]:
+    """A vX.Y.Z tag as numbers, so v0.10.0 sorts after v0.9.0."""
+    return tuple(int(part) for part in tag.removeprefix("v").split("."))
+
+
+def pgvector_current(inputs: ImageInputs, ls_remote: str) -> str:
+    """A summary line if the pin is pgvector's newest vX.Y.Z release at its tag's commit, else an AssertionError.
+
+    `ls_remote` is `git ls-remote --tags` of pgvector's repository. Pre-releases (v0.5.0-rc1 and
+    the like) are not releases. Every problem is named: a newer release, and a pinned tag that is
+    gone or no longer peels to PGVECTOR_COMMIT (which the build would refuse).
+    """
+    tags = pgvector_tags(ls_remote)
+    pinned = inputs.pgvector_version
+    problems = []
+    if pinned not in tags:
+        problems.append(f"PGVECTOR_VERSION {pinned} is no longer a tag of {PGVECTOR_REPOSITORY}; the build cannot clone it.")
+    elif tags[pinned] != inputs.pgvector_commit:
+        problems.append(
+            f"pgvector's tag {pinned} is commit {tags[pinned]}, but PGVECTOR_COMMIT is {inputs.pgvector_commit}; "
+            "the build refuses that clone. Find out why the tag moved before pinning its new commit."
+        )
+    newer = sorted((tag for tag in tags if PGVECTOR_TAG.fullmatch(tag) and release_key(tag) > release_key(pinned)), key=release_key)
+    if newer:
+        newest = newer[-1]
+        between = f" (new since then: {', '.join(newer)})" if len(newer) > 1 else ""
+        problems.append(
+            f"pgvector {newest} is released at commit {tags[newest]}, but the Dockerfile pins {pinned}{between}. "
+            "Set PGVECTOR_VERSION and PGVECTOR_COMMIT to it, run `just image` and `just collation-proof`, and release it."
+        )
+    if problems:
+        raise AssertionError("\n".join(problems))
+    return f"ok: pgvector {pinned} ({inputs.pgvector_commit}) is the newest release and its tag's commit"
+
+
+def syntax_current(dockerfile: str, index: bytes) -> str:
+    """A summary line if the `# syntax=` digest is the index its tag points to now, else an AssertionError.
+
+    `index` is the tag's index as the registry serves it (`docker buildx imagetools inspect --raw
+    docker/dockerfile:1`); as in `current`, its sha256 is the digest the tag resolves to.
+    """
+    reference, pinned = syntax(dockerfile)
+    document = json.loads(index)
+    assert isinstance(document, dict) and document.get("mediaType") in INDEX_TYPES, f"{reference} is not a multi-platform index"
+    digest = hashlib.sha256(index).hexdigest()
+    if digest != pinned:
+        raise AssertionError(
+            f"{reference} now points to sha256:{digest}, but the Dockerfile's `# syntax=` line pins sha256:{pinned}. "
+            "Dependabot does not bump that line: pin the new digest there, and CI's image job builds with it."
+        )
+    return f"ok: {reference}@sha256:{pinned} is what {reference} points to"
+
+
 def check_ci(workflow: str) -> None:
-    """ci.yml runs `current` against the tag on a schedule, so a missed base rebuild cannot go unseen."""
+    """ci.yml runs `current`, `pgvector-current` and `syntax-current` on a schedule, so no stale pin goes unseen."""
     assert re.search(r"^  schedule:[ \t]*\n    - cron:", workflow, re.MULTILINE), "ci.yml must run on a schedule"
     assert re.search(
         r'^      - run: docker buildx imagetools inspect --raw "\$\(python3 scripts/image_inputs\.py tag\)" \| python3 scripts/image_inputs\.py current[ \t]*$',
         workflow,
         re.MULTILINE,
     ), "ci.yml must compare the pinned base with what its tag points to (image_inputs.py current)"
+    assert re.search(
+        rf"^      - run: git ls-remote --tags {re.escape(PGVECTOR_REPOSITORY)} \| python3 scripts/image_inputs\.py pgvector-current[ \t]*$",
+        workflow,
+        re.MULTILINE,
+    ), "ci.yml must compare the pgvector pin with pgvector's tags (image_inputs.py pgvector-current)"
+    assert re.search(
+        r'^      - run: docker buildx imagetools inspect --raw "\$\(python3 scripts/image_inputs\.py syntax-tag\)" \| python3 scripts/image_inputs\.py syntax-current[ \t]*$',
+        workflow,
+        re.MULTILINE,
+    ), "ci.yml must compare the `# syntax=` pin with what its tag points to (image_inputs.py syntax-current)"
 
 
 def postgres_version(version: str) -> str:
@@ -382,6 +482,17 @@ def main(argv: list[str]) -> int:
     if argv == ["current"]:
         print(current(check(), sys.stdin.buffer.read()))
         return 0
+    if argv == ["pgvector-current"]:
+        print(pgvector_current(check(), sys.stdin.read()))
+        return 0
+    if argv == ["syntax-tag"]:
+        check()
+        print(syntax((ROOT / "Dockerfile").read_text())[0])
+        return 0
+    if argv == ["syntax-current"]:
+        check()
+        print(syntax_current((ROOT / "Dockerfile").read_text(), sys.stdin.buffer.read()))
+        return 0
     if argv == ["release"]:
         for path in release(release_version(ROOT, ref_name=os.environ.get("GITHUB_REF_NAME"))):
             print(path.relative_to(ROOT))
@@ -396,7 +507,8 @@ def main(argv: list[str]) -> int:
         print(postgres_version(release_version(ROOT)))
         return 0
     print(
-        "usage: image_inputs.py check | base | tag | current < index.json | baseline [<ref>] | compare-base <base.json> <image.json> | postgres-version | release",
+        "usage: image_inputs.py check | base | tag | current < index.json | pgvector-current < ls-remote.txt"
+        " | syntax-tag | syntax-current < index.json | baseline [<ref>] | compare-base <base.json> <image.json> | postgres-version | release",
         file=sys.stderr,
     )
     return 2

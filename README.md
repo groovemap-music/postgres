@@ -23,9 +23,12 @@ The Dockerfile is the lock file:
   its `postgres` service. Dependabot bumps the digest within the major (see
   [How long a base rebuild may wait](#how-long-a-base-rebuild-may-wait)); a new major is a deliberate migration.
 - pgvector, by release tag, checked against that tag's commit during the build. A moved tag fails
-  the build.
+  the build. No Dependabot ecosystem reads these two `ARG` lines; the weekly CI run checks them (see
+  [Pins Dependabot cannot see](#pins-dependabot-cannot-see)).
+- the BuildKit frontend, `docker/dockerfile:1`, by digest on the `# syntax=` line. Dependabot's
+  docker ecosystem reads `FROM` lines only, so the weekly CI run checks this one too.
 
-`just check` refuses a Dockerfile that drops either pin, leaves the base, adds a second build stage
+`just check` refuses a Dockerfile that drops any of these pins, leaves the base, adds a second build stage
 or RUN layer, uses any instruction but `FROM`, `ARG`, `RUN` and `LABEL` (in any case), or lets the
 one RUN do more than build pgvector (no `||`, `;` or pipes, and only the pinned build tools
 installed). It cannot see what the base's digest is under its tag (the weekly CI run compares it)
@@ -51,6 +54,23 @@ digest by hand, then release it. It compares with the newest build, so a second 
 rather than starting the wait again. It checks main's pin; cutting the release is still the
 operator's step. `just lint` refuses a `ci.yml` without it. `release/18` keeps the same window for
 `postgres:18-alpine` through its own Dependabot entry; the scheduled run covers `main` only.
+
+## Pins Dependabot cannot see
+
+pgvector is fetched with `git clone`, and the `# syntax=` frontend is a parser directive, so neither
+reaches a Dependabot ecosystem. The weekly scheduled CI run checks both, read-only:
+
+- `pgvector-current` (`just pgvector-current` locally) runs an anonymous
+  `git ls-remote --tags https://github.com/pgvector/pgvector.git`. It fails while a `vX.Y.Z` release
+  newer than `PGVECTOR_VERSION` exists, naming that tag and its commit (pre-release tags such as
+  `-rc1` don't count), and while `PGVECTOR_VERSION`'s tag is gone or no longer resolves to
+  `PGVECTOR_COMMIT` (for an annotated tag, the commit its `^{}` line names). A red
+  `pgvector-current` means a pgvector bump is waiting: set both `ARG`s, run `just image` and
+  `just collation-proof`, and release it as the next revision.
+- `syntax-current` (`just syntax-current` locally) reads the index `docker/dockerfile:1` points to
+  and fails while the `# syntax=` line pins any other build, naming both digests.
+
+`just lint` refuses a `ci.yml` without either job.
 
 ## Release lines
 
