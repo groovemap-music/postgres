@@ -47,7 +47,7 @@ def test_the_base_rebuild_window_is_the_readmes() -> None:
 def test_the_automation_it_names_exists() -> None:
     policy = _section(_policy(), "How a fix reaches a release")
     # Dependabot's docker ecosystem checks the base on Mondays, for main and for release/18.
-    docker = [entry for entry in DEPENDABOT.split("  - package-ecosystem: ")[1:] if entry.startswith("docker\n")]
+    docker = [entry for entry in DEPENDABOT.split("  - package-ecosystem: ")[1:] if entry.startswith("docker\n    directory: /\n")]
     assert len(docker) == 2
     assert all("interval: weekly" in entry and "day: monday" in entry for entry in docker)
     assert ["target-branch: release/18" in entry for entry in docker] == [False, True]

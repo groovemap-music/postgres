@@ -231,7 +231,7 @@ first carries the directory over with `pg_upgrade` (copy mode, on Alpine, with t
 binaries); with `BASELINE_IMAGE` set to a released image of this repository it also carries pgvector
 rows and an HNSW index and checks they answer identically. It compares sort order, `lower()` order and index
 order over 50,000 mixed-script strings, and runs `amcheck` (`bt_index_parent_check` with
-`heapallindexed`). As a control it loads the same rows into Debian's glibc `postgres` of the new major, whose order
+`heapallindexed`). As a control it loads the same rows into Debian's glibc `postgres` of the new major (pinned by digest in `control/Dockerfile`, which Dependabot bumps on `main`; `release/18` still floats its control until a backport adds that file), whose order
 must differ; that shows the probe can detect a collation change.
 
 ## Releasing

@@ -26,7 +26,8 @@ def _scratch(tmp_path: Path, version: str = "19.0.2") -> Path:
     """The files the bump reads and edits, with pyproject, uv.lock and the README at `version`."""
     root = tmp_path / "repo"
     (root / ".github/workflows").mkdir(parents=True)
-    for name in ("Dockerfile", "NOTICE", "CHANGELOG.md", ".github/workflows/release.yml"):
+    (root / "control").mkdir()
+    for name in ("Dockerfile", "NOTICE", "CHANGELOG.md", "justfile", "control/Dockerfile", ".github/workflows/release.yml"):
         shutil.copy(ROOT / name, root / name)
     current = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     for name in ("pyproject.toml", "uv.lock", "README.md"):

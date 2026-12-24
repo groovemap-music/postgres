@@ -39,6 +39,21 @@ updates:
       docker-18-version:
         applies-to: version-updates
         patterns: ["*"]
+  # The glibc control image of the collation proof (control/Dockerfile): bumped with the base. Only
+  # main has it; release/18 floats its control until a backport adds control/Dockerfile (postgres:18).
+  - package-ecosystem: docker
+    directory: /control
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [dependencies, docker]
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+    groups:
+      docker-control:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

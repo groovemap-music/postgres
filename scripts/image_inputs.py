@@ -218,12 +218,61 @@ def syntax(dockerfile: str) -> tuple[str, str]:
     return f"{match['repository']}:{match['tag']}", match["digest"]
 
 
+CONTROL_FILE = "control/Dockerfile"
+# A reference to an image: `repository:tag`, where the tag may be a shell expansion, with or without a digest.
+IMAGE_REFERENCE = re.compile(
+    r"(?<![\w$/.])(?P<name>[a-z0-9][a-z0-9._-]*(?:/[a-z0-9._-]+)*):(?P<tag>\$\{[^}]+\}|[A-Za-z0-9_][A-Za-z0-9_.-]*)(?P<digest>@sha256:[0-9a-f]{64})?"
+)
+IMAGE_LINE = re.compile(r"docker|FROM|image|IMAGE|_REF")
+# The only image references allowed without a digest, each with the reason.
+UNPINNED_IMAGES = {
+    "groovemap-postgres:local": "the image under test, built from this Dockerfile on the machine running the script; never pulled",
+}
+
+
+def control(dockerfile: str) -> str:
+    """The glibc control image, `postgres:<major>@sha256:<digest>`, or an AssertionError naming the loosened pin.
+
+    The control is Debian's postgres of the supported major: musl and glibc must order text differently
+    or the collation proof cannot tell them apart, so an Alpine tag is refused.
+    """
+    froms = re.findall(r"^FROM\s.*$", dockerfile, re.MULTILINE)
+    assert len(froms) == 1, f"{CONTROL_FILE} is one FROM line; found {len(froms)}"
+    match = FROM_LINE.fullmatch(froms[0])
+    assert match, f"{CONTROL_FILE} must pin its FROM as repository:tag@sha256:<digest>"
+    assert match["repository"] == BASE_REPOSITORY, f"the control must be the official {BASE_REPOSITORY} image, not {match['repository']}"
+    assert match["tag"] == POSTGRES_MAJOR, f"the control tag must be the Debian (glibc) PostgreSQL {POSTGRES_MAJOR} image, not {match['tag']}"
+    return f"{match['repository']}:{match['tag']}@sha256:{match['digest']}"
+
+
+def unpinned_images(text: str, name: str) -> list[str]:
+    """Image references in a script, justfile or workflow that carry no @sha256 digest and are not allowlisted."""
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith(("#", "name:")) or not IMAGE_LINE.search(line):
+            continue
+        for match in IMAGE_REFERENCE.finditer(line):
+            reference = f"{match['name']}:{match['tag']}"
+            if not match["digest"] and reference not in UNPINNED_IMAGES:
+                found.append(f"{name}:{number}: {reference}")
+    return found
+
+
+def check_image_pins(root: Path = ROOT) -> None:
+    """Every image reference in scripts/, the justfile and the workflows is pinned by digest, or documented in UNPINNED_IMAGES."""
+    files = [*sorted((root / "scripts").glob("*.sh")), root / "justfile", *sorted((root / ".github/workflows").glob("*.yml"))]
+    problems = [problem for file in files for problem in unpinned_images(file.read_text(), str(file.relative_to(root)))]
+    assert not problems, "image references without @sha256:<digest> (pin them, or document the exception in UNPINNED_IMAGES):\n" + "\n".join(problems)
+
+
 def check(root: Path = ROOT) -> ImageInputs:
     dockerfile = (root / "Dockerfile").read_text()
     inputs = parse(dockerfile)
     syntax(dockerfile)
     check_build_recipe(dockerfile)
     check_notice((root / "NOTICE").read_text(), inputs)
+    control((root / CONTROL_FILE).read_text())
+    check_image_pins(root)
     return inputs
 
 
@@ -475,6 +524,10 @@ def main(argv: list[str]) -> int:
         base, image = (json.loads(Path(name).read_text())[0] for name in argv[1:])
         print(compare_base(base, image))
         return 0
+    if argv == ["control"]:
+        check()
+        print(control((ROOT / CONTROL_FILE).read_text()))
+        return 0
     if argv == ["tag"]:
         inputs = check()
         print(f"{inputs.base_repository}:{inputs.base_tag}")
@@ -510,7 +563,7 @@ def main(argv: list[str]) -> int:
         print(check().pgvector_version.removeprefix("v"))
         return 0
     print(
-        "usage: image_inputs.py check | base | tag | current < index.json | pgvector-current < ls-remote.txt"
+        "usage: image_inputs.py check | base | control | tag | current < index.json | pgvector-current < ls-remote.txt"
         " | syntax-tag | syntax-current < index.json | baseline [<ref>] | compare-base <base.json> <image.json> | postgres-version"
         " | pgvector-version | release",
         file=sys.stderr,
