@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+### Added
+
 - `SECURITY.md` says where to report a vulnerability (this repository's private advisory form, with
   an acknowledgement within a few days), which lines are supported (`v19.x.y` from `main`, `v18.x.y`
   from `release/18`) and how a base-image or pgvector fix reaches a release: Dependabot's Monday base
@@ -10,7 +12,6 @@
   pgvector fix target for the owner to fill in. Before, nothing said where to report a
   vulnerability. `tests/test_security_policy.py` holds it to the README, `dependabot.yml` and
   `ci.yml`, and fails once a workflow gains an image scan the policy doesn't describe.
-
 - `just bump-postgres <MAJOR.MINOR>` carries a base's new PostgreSQL minor into the version
   metadata: it sets `pyproject.toml`, `uv.lock` and the README's tag to `<MAJOR.MINOR>.0`, adds a
   CHANGELOG entry naming the base digest, and checks the result; it refuses a new major or an older
@@ -18,13 +19,34 @@
   tripwire stays), and its message now names the recipe and the exact version to pass. Before, each
   Dependabot base bump to a new minor stayed red until someone made the edit by hand. The README's
   "A Dependabot bump to a new PostgreSQL minor" is the named step.
-
 - The README's "Using it" now shows how to get and run the image: `docker pull` of the current tag,
   a `docker run` and a Compose service with the two `-c` settings, and the `gh attestation verify`
   that checks the published attestation (signed by automation's reusable release workflow, so
   `--signer-workflow` is named). Before, the tag appeared only here. `just lint` refuses a README
   whose tag is not `v` + the `pyproject.toml` version or is older than the newest git tag of its
   major (`scripts/readme_usage.py`), so a release cannot leave it stale.
+- A weekly `base-current` CI job (`just base-current`) fails while the Dockerfile pins anything but
+  the build `postgres:19-alpine` points to now. The README states how long a base rebuild may wait:
+  at most 14 days from upstream's build to a published release.
+- Weekly `pgvector-current` and `syntax-current` CI jobs (`just pgvector-current`,
+  `just syntax-current`) fail while pgvector has a newer release than the Dockerfile pins, its pinned
+  tag no longer points at the pinned commit, or the `# syntax=` line is not the build
+  `docker/dockerfile:1` points to now. Dependabot reads neither. `just lint` refuses a `ci.yml`
+  without them.
+- The release now starts the images it publishes. A `smoke` job in `release.yml` runs
+  `scripts/smoke-image.sh` on native `ubuntu-24.04` and `ubuntu-24.04-arm` runners against each
+  published platform image by digest, and fails the release if pgvector, pg_stat_statements or the
+  musl collation does not work. Before, no automation ran an arm64 image, and the published images
+  (a fresh compile at tag time) were never started. `just lint` now refuses a release whose smoke
+  job drops a published platform.
+- `just hygiene` runs the publication-hygiene script at the revision `reusable-ci.yml` is pinned to;
+  `just setup` fetches it once per clone and `just check` runs it offline.
+- `just check` now refuses a CHANGELOG.md that is out of step with the git tags
+  (`scripts/changelog_check.py`): a `vX.Y.Z` tag reachable from `main` or `release/*` with no entry,
+  an empty Unreleased section while shipped files have changed since the last release tag, a release
+  called unreleased when its tag exists, or a sub-heading other than Added, Changed or Fixed.
+
+### Changed
 
 - Base bumped to postgres:19-alpine@sha256:13bce259ad07db8cc889c7b393bcaef807dd1a3d0d858dfcbbd22d42ac12f357
   (PostgreSQL 19.0 on Alpine 3.25, built 2026-12-16), from cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
@@ -32,20 +54,32 @@
   2026-12-08 (Alpine 3.25) and on 2026-12-16 (docker-library/postgres 5f4fd26: the entrypoint's
   temporary init server no longer archives WAL). pgvector v0.8.7 unchanged, now built with clang-22,
   the base's JIT toolchain on Alpine 3.25.
-- A weekly `base-current` CI job (`just base-current`) fails while the Dockerfile pins anything but
-  the build `postgres:19-alpine` points to now. The README states how long a base rebuild may wait:
-  at most 14 days from upstream's build to a published release.
+- The reusable CI and release workflows move to automation 233a6a1, which also labels the release
+  index.
+- The collation proof's glibc control image is pinned by digest in `control/Dockerfile`, and
+  Dependabot bumps it on `main` with the base. Before, it was the mutable tag `postgres:<major>`.
+  `CONTROL_IMAGE` still overrides it. `release/18` floats its control until a backport adds the file.
 
-- The release now starts the images it publishes. A `smoke` job in `release.yml` runs
-  `scripts/smoke-image.sh` on native `ubuntu-24.04` and `ubuntu-24.04-arm` runners against each
-  published platform image by digest, and fails the release if pgvector, pg_stat_statements or the
-  musl collation does not work. Before, no automation ran an arm64 image, and the published images
-  (a fresh compile at tag time) were never started. `just lint` now refuses a release whose smoke
-  job drops a published platform.
+### Fixed
+
+- The Dockerfile pin policy refuses what it used to miss: instructions other than `FROM`, `ARG`, `RUN`
+  and `LABEL` in any letter case, and a `RUN` that does more than the build's own commands.
+  `scripts/smoke-image.sh` also checks that the built image is the pinned base plus exactly one layer,
+  with the base's config apart from its labels.
+- `scripts/smoke-image.sh` waits for the server over TCP, which only the final server answers (the
+  entrypoint's temporary init server also answered on the unix socket), and fails with the container
+  logs on timeout instead of carrying on. It asserts the installed pgvector version equals the
+  Dockerfile's, that the HNSW index returns the same top 5 as an exact scan on tie-free data, and that
+  pg_stat_statements records an ordinary statement.
+- NOTICE names the PostgreSQL 19 base image, not 18, and `just check` fails when NOTICE and the
+  Dockerfile disagree.
+- Every image reference in the scripts, the Justfile and the workflows must carry a `@sha256`
+  digest, except the documented local build; `just lint` refuses an unpinned one.
+- CHANGELOG.md called the 18.7.0 base bump unreleased although v18.7.0 shipped from `release/18`; it
+  now has that entry, and v19.0.1 and v19.0.2 no longer use a "Release notes" heading the other
+  entries lack.
 
 ## v19.0.2
-
-### Release notes
 
 - This release republishes the v19.0.1 image index, `ghcr.io/groovemap-music/postgres`, now with its
   GitHub attestation. v19.0.1 published a correct index but its attestation step failed, so it could
@@ -53,8 +87,6 @@
   Pin the v19.0.2 index digest.
 
 ## v19.0.1
-
-### Release notes
 
 - This release publishes `ghcr.io/groovemap-music/postgres` as a multi-platform index with
   `linux/amd64` and `linux/arm64`, each built on a native runner, so arm64 hosts pull a native image.
@@ -64,11 +96,27 @@
 
 - PostgreSQL 19: base moved to postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
   (PostgreSQL 19.0, Alpine 3.24), from postgres:18-alpine. pgvector v0.8.7 unchanged (its CI covers
-  PostgreSQL 19), still built with the base's clang-21. The unreleased 18.7.0 base bump is superseded.
+  PostgreSQL 19), still built with the base's clang-21. The PostgreSQL 18.7 base bump is not in this release: it
+  shipped from `release/18` as v18.7.0, below.
 - A major move: an existing data directory needs `pg_upgrade`, not an image swap. The collation proof
   now carries a PostgreSQL 18 directory over with pg_upgrade (copy mode, on Alpine with the old
   image's binaries) and checks text order, amcheck and, from the released v18.6.1 image, pgvector rows
   and HNSW results: all unchanged, so no REINDEX is needed.
+
+## v18.7.0
+
+Cut on 2026-11-30 from `release/18`, not from `main` (which had moved to PostgreSQL 19 and released
+v19.0.0 the same day). It is the first release of the PostgreSQL 18 maintenance line.
+
+- PostgreSQL 18.7: base bumped to
+  postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+  (Alpine 3.24.4), from 123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+  (PostgreSQL 18.6, Alpine 3.24.4). pgvector v0.8.7 unchanged. The collation proof ran against the
+  released v18.6.1 image: indexes built under it read identically under the new image and amcheck is
+  clean, so collation needs no REINDEX.
+- `release/18` is the PostgreSQL 18 maintenance line: its collation proof baselines on
+  `origin/release/18`, CI runs on that branch, and the base check keeps it on PostgreSQL 18. The
+  README gained "Release lines", which says which branch releases which major.
 
 ## v18.6.1
 

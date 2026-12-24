@@ -30,7 +30,7 @@ select = ["ARG", "B", "C4", "E", "F", "I", "PLC", "PTH", "RUF", "S", "SIM", "T20
 ignore = ["E501", "S101"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["bump_postgres", "image_inputs", "readme_usage", "release_smoke"]
+known-first-party = ["bump_postgres", "changelog_check", "image_inputs", "readme_usage", "release_smoke"]
 lines-after-imports = 2
 
 [tool.ruff.lint.per-file-ignores]

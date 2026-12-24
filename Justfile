@@ -20,6 +20,7 @@ lint:
     uv run python scripts/image_inputs.py check
     uv run python scripts/release_smoke.py check
     uv run python scripts/readme_usage.py check
+    uv run python scripts/changelog_check.py check
 
 typecheck:
     uv run mypy
