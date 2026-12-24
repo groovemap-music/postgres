@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The README's "Using it" now shows how to get and run the image: `docker pull` of the current tag,
+  a `docker run` and a Compose service with the two `-c` settings, and the `gh attestation verify`
+  that checks the published attestation (signed by automation's reusable release workflow, so
+  `--signer-workflow` is named). Before, the tag appeared only here. `just lint` refuses a README
+  whose tag is not `v` + the `pyproject.toml` version or is older than the newest git tag of its
+  major (`scripts/readme_usage.py`), so a release cannot leave it stale.
+
 - Base bumped to postgres:19-alpine@sha256:13bce259ad07db8cc889c7b393bcaef807dd1a3d0d858dfcbbd22d42ac12f357
   (PostgreSQL 19.0 on Alpine 3.25, built 2026-12-16), from cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
   (Alpine 3.24, 2026-11-20), which v19.0.0 to v19.0.2 ship. Upstream had rebuilt the tag twice since: on

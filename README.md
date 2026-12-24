@@ -75,6 +75,58 @@ Branch protection is not set in this repository:
 
 ## Using it
 
+The image is public. The current release is `v19.0.2`:
+
+```bash
+docker pull ghcr.io/groovemap-music/postgres:v19.0.2
+```
+
+Pin what you deploy by the release's index digest, not the tag;
+`docker buildx imagetools inspect ghcr.io/groovemap-music/postgres:v19.0.2` prints it. To check that
+the image is the one this repository's tag built and attested (automation's reusable release
+workflow signs the attestation, so name it as the signer):
+
+```bash
+gh attestation verify oci://ghcr.io/groovemap-music/postgres:v19.0.2 \
+  --repo groovemap-music/postgres \
+  --signer-workflow groovemap-music/automation/.github/workflows/reusable-release.yml \
+  --source-ref refs/tags/v19.0.2
+```
+
+To run it, initialise the cluster the way GrooveMap's servers are (libc, `en_US.UTF-8`) and pass
+the two settings below:
+
+```bash
+docker run --detach --name groovemap-postgres \
+  --env POSTGRES_PASSWORD=change-me --env POSTGRES_DB=groovemap \
+  --env POSTGRES_INITDB_ARGS="--locale-provider=libc --locale=en_US.UTF-8" \
+  --volume groovemap-postgres:/var/lib/postgresql --publish 127.0.0.1:5432:5432 \
+  ghcr.io/groovemap-music/postgres:v19.0.2 \
+  -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_utility=off
+```
+
+The same in Compose:
+
+```yaml
+services:
+  postgres:
+    image: ghcr.io/groovemap-music/postgres:v19.0.2
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track_utility=off"]
+    environment:
+      POSTGRES_DB: groovemap
+      POSTGRES_PASSWORD: change-me
+      POSTGRES_INITDB_ARGS: "--locale-provider=libc --locale=en_US.UTF-8"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5432:5432"
+volumes:
+  postgres-data:
+```
+
+`just lint` refuses a README whose tag is not `v` + the `pyproject.toml` version, or is older than
+the newest git tag of its major, so a release bumps it in the same change (`scripts/readme_usage.py`).
+
 A server running this image needs:
 
 ```text
