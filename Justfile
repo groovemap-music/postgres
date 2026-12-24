@@ -66,6 +66,14 @@ hygiene *args:
 base-current:
     docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py tag)" | uv run python scripts/image_inputs.py current
 
+# Network, read-only, anonymous: fails, naming the tag, unless the Dockerfile pins pgvector's newest release at its tag's commit (CI runs it weekly).
+pgvector-current:
+    GIT_TERMINAL_PROMPT=0 git ls-remote --tags https://github.com/pgvector/pgvector.git | uv run python scripts/image_inputs.py pgvector-current
+
+# Network, read-only: fails unless the `# syntax=` line pins the build docker/dockerfile:1 points to now (CI runs it weekly).
+syntax-current:
+    docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py syntax-tag)" | uv run python scripts/image_inputs.py syntax-current
+
 audit:
     uv run pip-audit
 
