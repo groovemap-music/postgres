@@ -259,6 +259,11 @@ public by then, so do not pin that release, and cut a fixed one. `just lint` ref
 After a release, deployment and the shared server each review the published index digest and pin it,
 so each host pulls its native platform.
 
+## Security
+
+Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes. It also lists the supported
+release lines and how a base-image or pgvector fix reaches a release.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). PostgreSQL and pgvector are under the PostgreSQL License, see

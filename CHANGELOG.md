@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `SECURITY.md` says where to report a vulnerability (this repository's private advisory form, with
+  an acknowledgement within a few days), which lines are supported (`v19.x.y` from `main`, `v18.x.y`
+  from `release/18`) and how a base-image or pgvector fix reaches a release: Dependabot's Monday base
+  bumps, the weekly `base-current` and `pgvector-current` jobs, and the README's 14-day base-rebuild
+  window. It says CI does not scan the built image yet, and marks the v18 support period and the
+  pgvector fix target for the owner to fill in. Before, nothing said where to report a
+  vulnerability. `tests/test_security_policy.py` holds it to the README, `dependabot.yml` and
+  `ci.yml`, and fails once a workflow gains an image scan the policy doesn't describe.
+
 - `just bump-postgres <MAJOR.MINOR>` carries a base's new PostgreSQL minor into the version
   metadata: it sets `pyproject.toml`, `uv.lock` and the README's tag to `<MAJOR.MINOR>.0`, adds a
   CHANGELOG entry naming the base digest, and checks the result; it refuses a new major or an older
