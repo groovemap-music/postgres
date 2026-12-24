@@ -196,10 +196,13 @@ copied unchanged. It runs the scanner CI runs at the commit `.github/workflows/c
 `reusable-ci.yml` to. `just setup` fetches that script, and `just check` runs it offline.
 
 `just image` initialises a cluster the way GrooveMap's servers are initialised (libc,
-`en_US.UTF-8`). It checks that `vector` and `pg_stat_statements` install, that an HNSW index builds
-and answers queries, and that `track_utility=off` keeps `ALTER ROLE ... PASSWORD` out of
-`pg_stat_statements`. It also checks that text is ordered by musl's rules, that pgvector's license is
-in the image, and that no compiler or git is left behind.
+`en_US.UTF-8`). It waits for the server over TCP, since the entrypoint's temporary init-time server
+answers only on the unix socket. If the server doesn't come up, it prints the container's log and
+fails. It checks that `vector` installs at the version the Dockerfile pins, that an HNSW index
+is used and returns the same nearest rows as an exact sequential scan, and that
+`pg_stat_statements` records an ordinary query while `track_utility=off` keeps
+`ALTER ROLE ... PASSWORD` out of it. It also checks that text is ordered by musl's rules, that
+pgvector's license is in the image, and that no compiler or git is left behind.
 
 `just collation-proof` initialises a data directory and builds text indexes under the base main
 pins, then opens that same directory with the new image. When the new image is a newer major, it

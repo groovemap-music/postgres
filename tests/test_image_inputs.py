@@ -201,6 +201,9 @@ def test_main(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatc
     capsys.readouterr()
     assert image_inputs.main(["postgres-version"]) == 0
     assert capsys.readouterr().out.strip().startswith("19.")
+    # What the smoke test holds `extversion` to: the pinned release tag without its "v".
+    assert image_inputs.main(["pgvector-version"]) == 0
+    assert capsys.readouterr().out.strip() == image_inputs.check().pgvector_version.removeprefix("v")
     root = _copy_repo(tmp_path)
     monkeypatch.setattr(image_inputs, "ROOT", root)
     monkeypatch.setattr(image_inputs, "release", lambda version, root=root: [root / "dist" / version])

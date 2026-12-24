@@ -1,0 +1,159 @@
+"""scripts/smoke-image.sh, run against a stand-in `docker` so its failure paths need no daemon.
+
+The stand-in answers the way a real container would for each scenario: the server ready over TCP,
+answering only on the unix socket (as the entrypoint's init-time temporary server does), or gone.
+It records what the script ran, and plays back a chosen psql output for the SQL checks, so each
+strengthened comparison is shown failing on a broken answer. The real image is exercised by
+`just image` and the release's smoke job.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+import image_inputs
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/smoke-image.sh"
+BASH = shutil.which("bash")
+
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+# A stand-in for docker: behaviour comes from FAKE_* variables, calls are logged to $FAKE_DIR/calls.
+printf '%s\n' "$*" >>"${FAKE_DIR}/calls"
+case "$1" in
+    image)
+        if [[ "$3" == *@sha256:* ]]; then cat "${FAKE_DIR}/base.json"; else cat "${FAKE_DIR}/image.json"; fi ;;
+    inspect) echo "${FAKE_RUNNING}" ;;
+    logs) echo "FAKE-LOG database system is shut down" ;;
+    exec)
+        if [[ "$2" == -i ]]; then cat >"${FAKE_DIR}/sql"; cat "${FAKE_DIR}/output"; exit 0; fi
+        case "$*" in
+            *pg_isready*--host\ 127.0.0.1*) [[ "${FAKE_TCP}" == ready ]] ;;
+            *pg_isready*) exit 0 ;;
+            *"SELECT 1"*) exit 0 ;;
+            *"SHOW server_version"*) echo "${FAKE_SERVER_VERSION}" ;;
+            *"test -s"*) exit 0 ;;
+            *"command -v"*) exit 1 ;;
+            *) echo "unexpected: $*" >&2; exit 99 ;;
+        esac ;;
+    run|rm|pull|build) exit 0 ;;
+    *) echo "unexpected: $*" >&2; exit 99 ;;
+esac
+"""
+
+
+def _image(layers: list[str]) -> dict[str, object]:
+    return {"RootFS": {"Layers": layers}, "Config": {"Entrypoint": ["docker-entrypoint.sh"], "Labels": {}}}
+
+
+@pytest.fixture
+def fake(tmp_path: Path) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(FAKE_DOCKER)
+    (bin_dir / "sleep").write_text("#!/bin/sh\n")
+    for tool in bin_dir.iterdir():
+        tool.chmod(0o755)
+    (tmp_path / "base.json").write_text(json.dumps([_image(["a"])]))
+    (tmp_path / "image.json").write_text(json.dumps([_image(["a", "b"])]))
+    (tmp_path / "output").write_text("")
+    (tmp_path / "calls").write_text("")
+    return tmp_path
+
+
+def _smoke(fake: Path, *, tcp: str = "ready", running: str = "true") -> subprocess.CompletedProcess[str]:
+    assert BASH
+    env = {
+        **os.environ,
+        "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "SKIP_BUILD": "1",
+        "IMAGE": "groovemap-postgres:test",
+        "FAKE_DIR": str(fake),
+        "FAKE_TCP": tcp,
+        "FAKE_RUNNING": running,
+        "FAKE_SERVER_VERSION": image_inputs.postgres_version(image_inputs.release_version()),
+    }
+    return subprocess.run([BASH, str(SCRIPT)], cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=60)  # noqa: S603
+
+
+def _calls(fake: Path, needle: str) -> int:
+    return sum(needle in line for line in (fake / "calls").read_text().splitlines())
+
+
+def _expected(fake: Path) -> str:
+    """The output the script expects from its SQL, read from the mismatch report it prints."""
+    result = _smoke(fake)
+    assert result.returncode == 1
+    report = result.stderr.split("--- expected\n", 1)[1]
+    return report.split("\n--- actual\n", 1)[0]
+
+
+def test_a_server_answering_only_on_the_socket_is_not_ready(fake: Path) -> None:
+    # The init-time temporary server answers psql and pg_isready over the unix socket; the old
+    # loop took that as ready, and when the server never came up it fell through without failing.
+    result = _smoke(fake, tcp="never")
+    assert result.returncode == 1
+    assert "never accepted TCP connections on 127.0.0.1" in result.stderr
+    assert "FAKE-LOG database system is shut down" in result.stderr
+    assert _calls(fake, "pg_isready --quiet --host 127.0.0.1") == 60
+    assert not (fake / "sql").exists()
+
+
+def test_a_container_that_exits_fails_without_waiting_out_the_timeout(fake: Path) -> None:
+    result = _smoke(fake, tcp="never", running="false")
+    assert result.returncode == 1
+    assert "FAKE-LOG" in result.stderr
+    assert _calls(fake, "pg_isready") == 1
+
+
+def test_the_sql_checks_pin_pgvector_the_index_and_pg_stat_statements(fake: Path) -> None:
+    expected = _expected(fake).splitlines()
+    assert expected[1] == image_inputs.check().pgvector_version.removeprefix("v")
+    hnsw, exact = (line for line in expected if "|" in line)
+    assert hnsw.startswith("index smoke_hnsw|")
+    assert exact.startswith("seq scan|")
+    assert hnsw.split("|")[1] == exact.split("|")[1]
+    sql = (fake / "sql").read_text()
+    assert "SET enable_indexscan = off;" in sql
+    assert "FROM pg_stat_statements WHERE query LIKE 'SELECT count(*) FROM smoke WHERE id <= $1%'" in sql
+
+
+def test_the_expected_answers_pass(fake: Path) -> None:
+    (fake / "output").write_text(_expected(fake))
+    result = _smoke(fake)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1].startswith("ok: groovemap-postgres:test has pgvector ")
+
+
+@pytest.mark.parametrize(
+    ("broken", "why"),
+    [
+        (lambda lines: [lines[0], "0.8.0", *lines[2:]], "another pgvector release"),
+        (lambda lines: [line.replace("index smoke_hnsw|", "seq scan|") for line in lines], "the HNSW index is not used"),
+        (
+            lambda lines: [line.replace("index smoke_hnsw|94,67,81,54,183", "index smoke_hnsw|94,67,81,54,27") for line in lines],
+            "HNSW returns other rows",
+        ),
+        (lambda lines: [*lines[:-3], "0", *lines[-2:]], "pg_stat_statements records nothing"),
+    ],
+)
+def test_a_wrong_answer_fails(fake: Path, broken: Callable[[list[str]], list[str]], why: str) -> None:
+    lines = _expected(fake).splitlines()
+    changed = broken(lines)
+    assert changed != lines, why
+    (fake / "output").write_text("\n".join(changed))
+    result = _smoke(fake)
+    assert result.returncode == 1, why
+    assert "smoke mismatch" in result.stderr

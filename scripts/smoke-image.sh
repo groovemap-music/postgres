@@ -2,10 +2,11 @@
 # Builds the image locally (never pushed), or with SKIP_BUILD=1 runs IMAGE as it is (the release's
 # smoke job runs each published platform image by digest), and asserts what GrooveMap relies on, on a fresh cluster
 # initialised the way GrooveMap's servers are (libc provider, en_US.UTF-8):
-# pgvector and pg_stat_statements install and work, track_utility=off keeps utility statements
-# (ALTER ROLE ... PASSWORD) out of pg_stat_statements, text orders by musl's rules, pgvector's
-# license ships, no build toolchain is left behind, and the image is its pinned base plus one layer
-# with the base's config. Removes its container on every exit.
+# the pinned pgvector release and pg_stat_statements install, an HNSW index is used and returns
+# the same nearest rows as an exact sequential scan, pg_stat_statements records ordinary statements
+# while track_utility=off keeps utility statements (ALTER ROLE ... PASSWORD) out of it, text orders
+# by musl's rules, pgvector's license ships, no build toolchain is left behind, and the image is its
+# pinned base plus one layer with the base's config. Removes its container on every exit.
 set -euo pipefail
 
 image="${IMAGE:-groovemap-postgres:local}"
@@ -32,10 +33,24 @@ docker run --detach --name "${container}" \
     --env POSTGRES_INITDB_ARGS="--locale-provider=libc --locale=en_US.UTF-8" \
     "${image}" -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_utility=off >/dev/null
 
+# Wait for the server the entrypoint leaves running, over TCP. While it initialises the cluster the
+# entrypoint runs a temporary server that listens only on the unix socket (listen_addresses=''),
+# then stops it, so a check over the socket can pass before the real server starts. Only the final
+# server answers on 127.0.0.1. A server that never answers, or a container that exits, fails here.
+ready=false
 for _ in $(seq 60); do
-    docker exec "${container}" psql -U postgres -d groovemap -Atc 'SELECT 1' >/dev/null 2>&1 && break
+    if docker exec "${container}" pg_isready --quiet --host 127.0.0.1 --username postgres --dbname groovemap >/dev/null 2>&1; then
+        ready=true
+        break
+    fi
+    [[ "$(docker inspect --format '{{.State.Running}}' "${container}" 2>/dev/null)" == true ]] || break
     sleep 1
 done
+if [[ "${ready}" != true ]]; then
+    echo "${image} never accepted TCP connections on 127.0.0.1 in ${container}; its log:" >&2
+    docker logs "${container}" >&2 || true
+    exit 1
+fi
 
 # The release version's MAJOR.MINOR is the PostgreSQL release the base actually ships.
 want_postgres="$(python3 scripts/image_inputs.py postgres-version)"
@@ -45,28 +60,60 @@ if [[ "${have_postgres}" != "${want_postgres}" ]]; then
     exit 1
 fi
 
+# The extension a fresh CREATE EXTENSION installs is the release the Dockerfile pins.
+want_vector="$(python3 scripts/image_inputs.py pgvector-version)"
+
+# The nearest five rows to [3,1,2] by cosine distance are 94, 67, 81, 54 and 183, and the sixth
+# (27) is 5% further than the fifth: no two of the first six are tied (ARRAY[g, 2g, g % 7] put six
+# rows at one distance), so the HNSW scan and the exact scan must name the same rows in the same
+# order. smoke_scan reports which plan the session's settings pick and the ids that plan returns.
 actual="$(docker exec -i "${container}" psql -X -v ON_ERROR_STOP=1 -U postgres -d groovemap -Atq <<'SQL'
 SELECT string_agg(name, ',' ORDER BY name) FROM pg_available_extensions WHERE name IN ('vector', 'pg_stat_statements');
 CREATE EXTENSION vector;
 CREATE EXTENSION pg_stat_statements;
+SELECT extversion FROM pg_extension WHERE extname = 'vector';
 SELECT '[1,2,3]'::vector <-> '[1,2,5]'::vector;
-CREATE TABLE smoke (id int, embedding vector(3));
-INSERT INTO smoke SELECT g, ARRAY[g, g * 2, g % 7]::real[]::vector FROM generate_series(1, 500) g;
-CREATE INDEX ON smoke USING hnsw (embedding vector_cosine_ops);
+CREATE TABLE smoke (id int PRIMARY KEY, embedding vector(3));
+INSERT INTO smoke SELECT g, ARRAY[g % 97 + 1, (g * 7) % 89 + 1, (g * 13) % 83 + 1]::real[]::vector FROM generate_series(1, 500) g;
+CREATE INDEX smoke_hnsw ON smoke USING hnsw (embedding vector_cosine_ops);
+ANALYZE smoke;
+CREATE FUNCTION smoke_scan(OUT plan text, OUT ids text) LANGUAGE plpgsql AS $$
+DECLARE
+    nearest CONSTANT text := 'SELECT id FROM smoke ORDER BY embedding <=> ''[3,1,2]'' LIMIT 5';
+BEGIN
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) ' || nearest INTO plan;
+    plan := CASE
+        WHEN plan LIKE '%"Index Name": "smoke_hnsw"%' THEN 'index smoke_hnsw'
+        WHEN plan LIKE '%"Node Type": "Seq Scan"%' THEN 'seq scan'
+        ELSE plan
+    END;
+    EXECUTE 'SELECT string_agg(id::text, '','') FROM (' || nearest || ') nearest' INTO ids;
+END
+$$;
 SET enable_seqscan = off;
-SELECT count(*) FROM (SELECT id FROM smoke ORDER BY embedding <=> '[3,1,2]' LIMIT 5) nearest;
+SELECT plan, ids FROM smoke_scan();
+SET enable_seqscan = on;
+SET enable_indexscan = off;
+SELECT plan, ids FROM smoke_scan();
+RESET enable_indexscan;
 SELECT current_setting('pg_stat_statements.track_utility');
 ALTER ROLE postgres PASSWORD 'never-recorded';
 SELECT count(*) FROM pg_stat_statements WHERE query ILIKE '%never-recorded%' OR query ILIKE '%ALTER ROLE%';
+SELECT count(*) FROM smoke WHERE id <= 250;
+SELECT coalesce(sum(calls), 0) FROM pg_stat_statements WHERE query LIKE 'SELECT count(*) FROM smoke WHERE id <= $1%';
 SELECT datlocprovider::text || ' ' || datcollate FROM pg_database WHERE datname = current_database();
 SELECT ('a' < 'B')::text || ' ' || ('Z' < 'a')::text || ' ' || ('é' < 'f')::text;
 SQL
 )"
 expected="pg_stat_statements,vector
+${want_vector}
 2
-5
+index smoke_hnsw|94,67,81,54,183
+seq scan|94,67,81,54,183
 off
 0
+250
+1
 c en_US.UTF-8
 false true false"
 if [[ "${actual}" != "${expected}" ]]; then
@@ -79,4 +126,4 @@ if docker exec "${container}" sh -c 'command -v git || command -v clang-21 || co
     echo "a build tool was left in the image" >&2
     exit 1
 fi
-echo "ok: ${image} has pgvector and pg_stat_statements, track_utility off, musl en_US.UTF-8 ordering, no toolchain"
+echo "ok: ${image} has pgvector ${want_vector} (HNSW agrees with an exact scan) and pg_stat_statements (records queries, track_utility off), musl en_US.UTF-8 ordering, no toolchain"
