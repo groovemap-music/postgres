@@ -186,7 +186,7 @@ def _scratch_tree(tmp_path: Path) -> Path:
     for name in (
         "Dockerfile",
         "NOTICE",
-        "justfile",
+        "Justfile",
         "control/Dockerfile",
         "pyproject.toml",
         "uv.lock",

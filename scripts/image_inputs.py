@@ -7,7 +7,8 @@ that is no longer the build its tag points to; `pgvector-current` (fed `git ls-r
 pgvector, weekly in CI) refuses a pgvector pin that is not the newest release or not its tag's
 commit; `syntax-current` does for the `# syntax=` frontend what `current` does for the base;
 `check` also holds the base labels to the FROM line and the licenses label to pyproject.toml's
-license, and `image-labels` holds a built image's labels to the same values;
+license, `sync-labels` rewrites the base labels from the FROM line after a Dependabot bump, and
+`image-labels` holds a built image's labels to the same values;
 `release` writes the release evidence the reusable
 release workflow attests (the inputs record, a third-party notice, a CycloneDX SBOM and SHA256SUMS)
 from the same values.
@@ -223,13 +224,33 @@ def check_labels(dockerfile: str, inputs: ImageInputs, license_expression: str) 
     for key, want in inputs.base_labels.items():
         have = found.get(key)
         assert have == want, (
-            f"LABEL {key} is {have!r}, but the FROM line pins {inputs.base_reference}: set it to {want!r} (Dependabot bumps only the FROM line)"
+            f"LABEL {key} is {have!r}, but the FROM line pins {inputs.base_reference} (Dependabot bumps only the FROM line): "
+            f"run `{SYNC_COMMAND}` to set it to {want!r}"
         )
     have = found.get(LICENSES)
     assert have == license_expression, (
         f"LABEL {LICENSES} is {have!r}, but pyproject.toml licenses this project as {license_expression!r}; "
         "the label, sbom.json and THIRD_PARTY_NOTICES.json all state that one expression"
     )
+
+
+SYNC_COMMAND = "just sync-base-labels"
+
+
+def sync_labels(dockerfile: str) -> str:
+    """The Dockerfile with its base.name and base.digest labels rewritten from the FROM line; unchanged if they match.
+
+    Each label must already be written once, as key="value" or key=value; only its value changes, so
+    the rest of the file (comments, continuations, other labels) is kept byte for byte.
+    """
+    inputs = parse(dockerfile)
+    for key, want in inputs.base_labels.items():
+        pattern = re.compile(rf'(?<![\w.]){re.escape(key)}=(?:"[^"\n]*"|[^\s"\\]*)')
+        found = list(pattern.finditer(dockerfile))
+        assert len(found) == 1, f"the Dockerfile must set LABEL {key} exactly once to sync it; found {len(found)}"
+        dockerfile = f'{dockerfile[: found[0].start()]}{key}="{want}"{dockerfile[found[0].end() :]}'
+    assert {key: labels(dockerfile).get(key) for key in inputs.base_labels} == inputs.base_labels, "the base labels must be in a LABEL instruction"
+    return dockerfile
 
 
 def check_image_labels(image: dict[str, Any], inputs: ImageInputs, license_expression: str) -> str:
@@ -331,15 +352,25 @@ def unpinned_images(text: str, name: str) -> list[str]:
     return found
 
 
+# Named as git tracks it: `justfile` would open on a case-insensitive disk (macOS) and not on Linux CI.
+JUSTFILE = "Justfile"
+
+
+def image_pin_files(root: Path = ROOT) -> list[Path]:
+    """The files check_image_pins reads: the shell scripts, the Justfile and the workflows."""
+    return [*sorted((root / "scripts").glob("*.sh")), root / JUSTFILE, *sorted((root / ".github/workflows").glob("*.yml"))]
+
+
 def check_image_pins(root: Path = ROOT) -> None:
-    """Every image reference in scripts/, the justfile and the workflows is pinned by digest, or documented in UNPINNED_IMAGES."""
-    files = [*sorted((root / "scripts").glob("*.sh")), root / "justfile", *sorted((root / ".github/workflows").glob("*.yml"))]
+    """Every image reference in scripts/, the Justfile and the workflows is pinned by digest, or documented in UNPINNED_IMAGES."""
+    files = image_pin_files(root)
     problems = [problem for file in files for problem in unpinned_images(file.read_text(), str(file.relative_to(root)))]
     assert not problems, "image references without @sha256:<digest> (pin them, or document the exception in UNPINNED_IMAGES):\n" + "\n".join(problems)
 
 
-def check(root: Path = ROOT) -> ImageInputs:
-    dockerfile = (root / "Dockerfile").read_text()
+def check(root: Path = ROOT, dockerfile: str | None = None) -> ImageInputs:
+    """Every static check on root's files; `dockerfile` stands in for root's Dockerfile when an edit is checked before it is written."""
+    dockerfile = (root / "Dockerfile").read_text() if dockerfile is None else dockerfile
     inputs = parse(dockerfile)
     syntax(dockerfile)
     check_build_recipe(dockerfile)
@@ -603,6 +634,16 @@ def main(argv: list[str]) -> int:
         base, image = (json.loads(Path(name).read_text())[0] for name in argv[1:])
         print(compare_base(base, image))
         return 0
+    if argv == ["sync-labels"]:
+        path = ROOT / "Dockerfile"
+        before = path.read_text()
+        after = sync_labels(before)
+        if after != before:
+            path.write_text(after)
+        inputs = check(ROOT)
+        state = "set" if after != before else "already matched"
+        print(f"ok: the base labels {state} the FROM line, {inputs.base_reference}")
+        return 0
     if argv[:1] == ["image-labels"] and len(argv) == 2:
         inputs = check()
         print(check_image_labels(json.loads(Path(argv[1]).read_text())[0], inputs, project_license()))
@@ -648,7 +689,7 @@ def main(argv: list[str]) -> int:
     print(
         "usage: image_inputs.py check | base | control | tag | current < index.json | pgvector-current < ls-remote.txt"
         " | syntax-tag | syntax-current < index.json | baseline [<ref>] | compare-base <base.json> <image.json>"
-        " | image-labels <image.json> | postgres-version"
+        " | image-labels <image.json> | sync-labels | postgres-version"
         " | pgvector-version | release",
         file=sys.stderr,
     )
