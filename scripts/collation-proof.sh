@@ -21,7 +21,14 @@ mkdir -p "${out}"
 major() { docker run --rm --entrypoint postgres "$1" --version | sed -E 's/.* ([0-9]+)[.a-z].*/\1/'; }
 old_major="$(major "${old}")"
 new_major="$(major "${new}")"
-control="${CONTROL_IMAGE:-postgres:${new_major}}"
+# The glibc control is pinned by digest in control/Dockerfile, where Dependabot bumps it with the
+# base; CONTROL_IMAGE overrides it. A pin of another major is no control for this image.
+control="${CONTROL_IMAGE:-$(python3 "${root}/scripts/image_inputs.py" control)}"
+control_tag="${control%%@*}"
+if [[ -z "${CONTROL_IMAGE:-}" && "${control_tag#*:}" != "${new_major}" ]]; then
+    echo "FAIL: control/Dockerfile pins ${control}, not PostgreSQL ${new_major}; set CONTROL_IMAGE or fix the pin" >&2
+    exit 1
+fi
 
 cleanup() {
     docker rm --force --volumes "${volume}-old" "${volume}-new" "${volume}-control" >/dev/null 2>&1 || true

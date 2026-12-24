@@ -154,6 +154,10 @@ def test_versions_carry_the_postgres_release() -> None:
 def _copy_repo(tmp_path: Path, version: str = "18.6.0") -> Path:
     shutil.copy(ROOT / "Dockerfile", tmp_path / "Dockerfile")
     shutil.copy(ROOT / "NOTICE", tmp_path / "NOTICE")
+    shutil.copytree(ROOT / "control", tmp_path / "control")
+    shutil.copytree(ROOT / "scripts", tmp_path / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / ".github/workflows", tmp_path / ".github/workflows")
+    shutil.copy(ROOT / "justfile", tmp_path / "justfile")
     (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{version}"\n')
     return tmp_path
 
@@ -272,3 +276,76 @@ def test_check_refuses_the_old_notice(tmp_path: Path) -> None:
     (tmp_path / "NOTICE").write_text((ROOT / "NOTICE").read_text().replace("postgres:19-alpine", "postgres:18-alpine"))
     with pytest.raises(AssertionError, match="NOTICE names postgres:18-alpine"):
         image_inputs.check(tmp_path)
+
+
+CONTROL = (ROOT / "control/Dockerfile").read_text()
+
+
+def test_the_control_is_the_debian_index_pinned_by_digest() -> None:
+    reference = image_inputs.control(CONTROL)
+    assert reference.startswith("postgres:19@sha256:")
+    assert len(reference.rpartition(":")[2]) == 64
+    assert "CONTROL_IMAGE:-$(python3" in (ROOT / "scripts/collation-proof.sh").read_text()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("postgres:19@sha256:", "postgres:19-alpine@sha256:", "Debian"),
+        ("postgres:19@sha256:", "postgres:18@sha256:", "Debian"),
+        ("postgres:19@sha256:", "pgvector/pgvector:19@sha256:", "official postgres"),
+        ("FROM postgres:19@sha256:", "FROM postgres:19 #sha256:", "must pin"),
+    ],
+)
+def test_a_loosened_control_pin_is_refused(old: str, new: str, message: str) -> None:
+    assert old in CONTROL
+    with pytest.raises(AssertionError, match=message):
+        image_inputs.control(CONTROL.replace(old, new))
+
+
+def test_the_repository_pins_every_image_it_references() -> None:
+    image_inputs.check_image_pins(ROOT)
+
+
+def test_the_old_mutable_control_line_is_refused() -> None:
+    old = 'control="${CONTROL_IMAGE:-postgres:${new_major}}"'
+    assert image_inputs.unpinned_images(old, "scripts/collation-proof.sh") == ["scripts/collation-proof.sh:1: postgres:${new_major}"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "docker run --rm postgres:19-alpine",
+        "      image: ghcr.io/groovemap-music/postgres:1.2.3",
+        "    run: docker pull docker.io/library/postgres:19",
+    ],
+)
+def test_an_image_without_a_digest_is_refused(line: str) -> None:
+    assert image_inputs.unpinned_images(line, "x")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'docker run --rm "postgres:19@sha256:' + "a" * 64 + '"',
+        'image="${IMAGE:-groovemap-postgres:local}"',
+        "# docker run postgres:19",
+        "      name: Pinned frontend docker/dockerfile:1",
+    ],
+)
+def test_a_pinned_documented_or_commented_image_is_accepted(line: str) -> None:
+    assert image_inputs.unpinned_images(line, "x") == []
+
+
+def test_an_unpinned_image_in_a_script_fails_the_check(tmp_path: Path) -> None:
+    root = _copy_repo(tmp_path)
+    image_inputs.check(root)
+    script = root / "scripts/collation-proof.sh"
+    script.write_text(script.read_text().replace('$(python3 "${root}/scripts/image_inputs.py" control)', "postgres:${new_major}"))
+    with pytest.raises(AssertionError, match=r"collation-proof\.sh:\d+: postgres:\$\{new_major\}"):
+        image_inputs.check(root)
+
+
+def test_main_prints_the_control(capsys: pytest.CaptureFixture[str]) -> None:
+    assert image_inputs.main(["control"]) == 0
+    assert capsys.readouterr().out.strip() == image_inputs.control(CONTROL)

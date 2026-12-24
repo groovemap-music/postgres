@@ -169,7 +169,18 @@ def _scratch_tree(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     shutil.copytree(ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     (root / ".github/workflows").mkdir(parents=True)
-    for name in ("Dockerfile", "NOTICE", "pyproject.toml", "uv.lock", "README.md", "CHANGELOG.md", ".github/workflows/release.yml"):
+    (root / "control").mkdir()
+    for name in (
+        "Dockerfile",
+        "NOTICE",
+        "justfile",
+        "control/Dockerfile",
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "CHANGELOG.md",
+        ".github/workflows/release.yml",
+    ):
         shutil.copy(ROOT / name, root / name)
     return root
 
