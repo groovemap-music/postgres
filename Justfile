@@ -6,6 +6,7 @@ default:
     @just --list
 
 setup:
+    just hygiene --fetch
     uv sync --dev --frozen
 
 format:
@@ -17,6 +18,7 @@ format-check:
 lint:
     uv run ruff check .
     uv run python scripts/image_inputs.py check
+    python3 -I -B scripts/automation_pin.py check
 
 typecheck:
     uv run mypy
@@ -26,8 +28,39 @@ test:
 
 coverage: test
 
-# Offline and credential-free: formatting, lint, the Dockerfile pin policy, types and tests.
-check: format-check lint typecheck test
+# Offline and credential-free: formatting, lint, the Dockerfile pin policy, types, tests and publication hygiene.
+check: format-check lint typecheck test (hygiene "--base" "origin/release/18")
+
+# CI's required publication-hygiene step, at the revision this repository pins reusable-ci.yml to.
+hygiene *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -- {{args}}
+    # Offline: every pin must be well-formed and reusable-ci.yml pinned to exactly one commit.
+    pin="$(python3 -I -B scripts/automation_pin.py check --workflow reusable-ci.yml)"
+    cache="$(git rev-parse --git-common-dir)/publication-hygiene"
+    script="$cache/$pin.py"
+    if [[ "${1:-}" == --fetch ]]; then
+      if [[ ! -s "$script" ]]; then
+        # Before any automation code is fetched: the pin's '# vX.Y.Z' tag must peel to that commit in
+        # automation's own refs (network). The commit fetched below is the one verified here.
+        pin="$(python3 -I -B scripts/automation_pin.py verify --workflow reusable-ci.yml)"
+        script="$cache/$pin.py"
+        mkdir -p "$cache"
+        work="$(mktemp -d "$cache/fetch.XXXXXX")"
+        trap 'rm -rf "$work"' EXIT
+        git init --quiet --bare "$work/source"
+        git --git-dir="$work/source" fetch --quiet --depth=1 --no-tags https://github.com/groovemap-music/automation.git "$pin"
+        git --git-dir="$work/source" show "$pin:scripts/publication-hygiene.py" > "$work/script.py"
+        mv "$work/script.py" "$script"
+      fi
+      exit 0
+    fi
+    if [[ ! -s "$script" ]]; then
+      echo "ERROR publication hygiene for $pin is not fetched; run: just hygiene --fetch" >&2
+      exit 2
+    fi
+    exec python3 -I -B "$script" "$@"
 
 audit:
     uv run pip-audit

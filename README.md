@@ -83,12 +83,39 @@ directory, PostgreSQL release and collation stay the same. `just collation-proof
 
 ```bash
 mise install
-just setup
-just check            # offline: formatting, lint, the Dockerfile pin policy, types, tests
+just setup            # fetches the pinned publication-hygiene script (network), then syncs dependencies
+just check            # offline: formatting, lint, the Dockerfile pin policy, types, tests, publication hygiene
 just image            # build locally (never pushed) and smoke-test a disposable container
 just collation-proof  # needs `just image` first; proves collation is unchanged
 just release-dry-run  # release evidence in dist/, without publishing
+just hygiene --base origin/release/18  # publication hygiene on its own (a repository extension, see below)
 ```
+
+`just hygiene` is a repository extension: automation's
+[Run publication hygiene locally](https://github.com/groovemap-music/automation/blob/main/docs/interfaces.md#run-publication-hygiene-locally)
+recipe, with one addition (the pin check below). It runs the scanner CI runs at the commit
+`.github/workflows/ci.yml` pins `reusable-ci.yml` to. `just setup` fetches that script, and `just check` runs it offline
+against `origin/release/18`.
+
+### The automation pin
+
+Every `groovemap-music/automation` reference in `.github/workflows` reads exactly
+`@<40 lowercase hex> # vX.Y.Z`, so Dependabot can move it release by release. `scripts/automation_pin.py`
+checks the shape (`just check`, offline) and fails closed on anything else, including backslashes, carriage
+returns, non-ASCII text and quoted, flow, anchored or multi-line `uses:`. Before `just hygiene --fetch`
+fetches any automation code, `scripts/automation_pin.py verify` asks automation's own refs
+(`git ls-remote ... refs/tags/vX.Y.Z` and its peeled `^{}` line) whether that tag points at the pinned
+commit. It never resolves the SHA itself, which would also resolve fork commits.
+
+Dependabot reads only `main`'s configuration, and its entry for this branch covers the base image, so
+it does not move these pins: on `release/18` they are moved by hand, with the same `# vX.Y.Z` comment.
+This branch deliberately does not pass `platforms` to the reusable release workflow, so a v18 tag
+publishes the single `linux/amd64` image it always has.
+
+CI repeats that check in the caller-owned `Automation pin` job (`contents: read`, no secrets, nothing routed
+through the reusable workflow). **Make `Automation pin` a required status check in the repository ruleset**;
+only the operator can. There is no CODEOWNERS file here; add one covering `.github/workflows/` and
+`scripts/automation_pin.py` if the ruleset should require review of them.
 
 `just image` initialises a cluster the way GrooveMap's servers are initialised (libc,
 `en_US.UTF-8`). It checks that `vector` and `pg_stat_statements` install, that an HNSW index builds
