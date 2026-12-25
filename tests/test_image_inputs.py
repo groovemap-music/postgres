@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -155,6 +156,7 @@ def _copy_repo(tmp_path: Path, version: str = "18.6.0") -> Path:
     shutil.copy(ROOT / "Dockerfile", tmp_path / "Dockerfile")
     shutil.copy(ROOT / "NOTICE", tmp_path / "NOTICE")
     shutil.copytree(ROOT / "control", tmp_path / "control")
+    shutil.copytree(ROOT / "baseline", tmp_path / "baseline")
     shutil.copytree(ROOT / "scripts", tmp_path / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(ROOT / ".github/workflows", tmp_path / ".github/workflows")
     shutil.copy(ROOT / "Justfile", tmp_path / "Justfile")
@@ -200,8 +202,6 @@ def test_main(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatc
     assert image_inputs.main(["base"]) == 0
     assert capsys.readouterr().out.startswith("postgres:19-alpine@sha256:")
     assert image_inputs.main([]) == 2
-    assert image_inputs.main(["baseline", "no-such-ref"]) == 0
-    assert capsys.readouterr().out.startswith("postgres:19-alpine@sha256:")
     capsys.readouterr()
     assert image_inputs.main(["postgres-version"]) == 0
     assert capsys.readouterr().out.strip().startswith("19.")
@@ -220,35 +220,26 @@ def _git(root: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)  # noqa: S603, S607
 
 
-def test_the_baseline_is_the_base_the_ref_pins(tmp_path: Path) -> None:
-    root = _copy_repo(tmp_path)
-    released = image_inputs.check(root).base_reference
-    _git(root, "init", "-q", "-b", "main")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base")
-    _git(root, "add", "Dockerfile")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "released")
-    bumped = "f" * 64
-    (root / "Dockerfile").write_text((root / "Dockerfile").read_text().replace(image_inputs.check(root).base_digest, bumped))
-    # A Dependabot bump is proven against the base main released, not against itself.
-    assert image_inputs.baseline(root, ref="main") == released
-    assert image_inputs.check(root).base_digest == bumped
-    # A ref that does not exist falls back to this Dockerfile's base.
-    assert image_inputs.baseline(root, ref="no-such-ref").endswith(bumped)
+RELEASED = (ROOT / "baseline/Dockerfile").read_text()
 
 
-def test_the_baseline_may_be_the_previous_major(tmp_path: Path) -> None:
-    root = _copy_repo(tmp_path)
-    released = (root / "Dockerfile").read_text().replace("postgres:19-alpine@", "postgres:18-alpine@")
-    _git(root, "init", "-q", "-b", "main")
-    (root / "Dockerfile").write_text(released)
-    _git(root, "add", "Dockerfile")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "released 18")
-    shutil.copy(ROOT / "Dockerfile", root / "Dockerfile")
-    # A major move is proven from the previous major's released base, via pg_upgrade ...
-    assert image_inputs.baseline(root, ref="main").startswith("postgres:18-alpine@sha256:")
-    # ... but the Dockerfile being checked must still be the supported major.
-    with pytest.raises(AssertionError, match="PostgreSQL 19"):
-        image_inputs.parse(released)
+def test_the_baseline_is_the_released_image_pinned_by_index_digest() -> None:
+    reference = image_inputs.released(RELEASED)
+    assert re.fullmatch(r"ghcr\.io/groovemap-music/postgres:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", reference)
+    assert image_inputs.main(["released"]) == 0
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (re.search(r":(v[\d.]+)@", RELEASED)[1] + "@", "latest@", "must be a release"),  # type: ignore[index]
+        (re.search(r"@sha256:[0-9a-f]{64}", RELEASED)[0], "", "must pin its FROM"),  # type: ignore[index]
+        ("ghcr.io/groovemap-music/postgres", "postgres", "the baseline must be ghcr.io/groovemap-music/postgres"),
+    ],
+)
+def test_a_loosened_baseline_pin_is_refused(old: str, new: str, message: str) -> None:
+    with pytest.raises(AssertionError, match=message):
+        image_inputs.released(RELEASED.replace(old, new))
 
 
 def test_notice_names_the_dockerfile_base() -> None:

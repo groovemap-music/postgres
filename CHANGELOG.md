@@ -4,6 +4,18 @@
 
 ### Added
 
+- The collation proof now tests a pgvector bump against existing vector data. Its baseline is the
+  last released GrooveMap image, pinned by index digest in `baseline/Dockerfile` (Dependabot's
+  `/baseline` entry moves it once a release is published; `just lint` refuses a floating tag), and
+  its vector leg runs whenever the baseline ships pgvector, on the same major as on a new one: it
+  seeds rows and an HNSW index under the baseline, opens the data under the new image, checks the
+  index is used, runs `ALTER EXTENSION vector UPDATE`, checks the version reached the image's, and
+  compares the nearest-neighbour answers. pgvector's upgrade notes ask for no `REINDEX` (checked for
+  0.8.7 to 1.0). Before, the leg ran only across a major move with a hand-set `BASELINE_IMAGE`, so
+  CI (whose baseline was the base without pgvector) never ran it. `tests/test_collation_proof.py`
+  runs the script against a fake `docker` and fails on the old script. `COLLATION_BASELINE_REF` and
+  `image_inputs.py baseline` are gone.
+
 - `SECURITY.md` says where to report a vulnerability (this repository's private advisory form, with
   an acknowledgement within a few days), which lines are supported (`v19.x.y` from `main`, `v18.x.y`
   from `release/18`) and how a base-image or pgvector fix reaches a release: Dependabot's Monday base
