@@ -128,3 +128,9 @@ def test_git_failures_are_reported(tmp_path: Path) -> None:
 
 def test_usage() -> None:
     assert readme_usage.main([]) == 2
+
+
+def test_the_signer_is_found_when_the_pin_carries_a_release_comment() -> None:
+    pin = "    uses: groovemap-music/automation/.github/workflows/reusable-release.yml@" + "a" * 40
+    for line in (pin, pin + " # v0.1.0"):
+        assert readme_usage.signer_workflow(line + "\n") == "groovemap-music/automation/.github/workflows/reusable-release.yml"

@@ -224,10 +224,25 @@ just bump-postgres 19.1  # offline: carry a base's new PostgreSQL minor into the
 just hygiene --base origin/main  # publication hygiene on its own (a repository extension, see below)
 ```
 
-`just hygiene` is a repository extension: the recipe from automation's
-[Run publication hygiene locally](https://github.com/groovemap-music/automation/blob/main/docs/interfaces.md#run-publication-hygiene-locally),
-copied unchanged. It runs the scanner CI runs at the commit `.github/workflows/ci.yml` pins
-`reusable-ci.yml` to. `just setup` fetches that script, and `just check` runs it offline.
+`just hygiene` is a repository extension: automation's
+[Run publication hygiene locally](https://github.com/groovemap-music/automation/blob/main/docs/interfaces.md#run-publication-hygiene-locally)
+recipe, with one addition (the pin check below). It runs the scanner CI runs at the commit
+`.github/workflows/ci.yml` pins `reusable-ci.yml` to. `just setup` fetches that script, and `just check` runs it offline.
+
+### The automation pin
+
+Every `groovemap-music/automation` reference in `.github/workflows` reads exactly
+`@<40 lowercase hex> # vX.Y.Z`, so Dependabot can move it release by release. `scripts/automation_pin.py`
+checks the shape (`just check`, offline) and fails closed on anything else, including backslashes, carriage
+returns, non-ASCII text and quoted, flow, anchored or multi-line `uses:`. Before `just hygiene --fetch`
+fetches any automation code, `scripts/automation_pin.py verify` asks automation's own refs
+(`git ls-remote ... refs/tags/vX.Y.Z` and its peeled `^{}` line) whether that tag points at the pinned
+commit. It never resolves the SHA itself, which would also resolve fork commits.
+
+CI repeats that check in the caller-owned `Automation pin` job (`contents: read`, no secrets, nothing routed
+through the reusable workflow). **Make `Automation pin` a required status check in the repository ruleset**;
+only the operator can. There is no CODEOWNERS file here; add one covering `.github/workflows/` and
+`scripts/automation_pin.py` if the ruleset should require review of them.
 
 `just image` initialises a cluster the way GrooveMap's servers are initialised (libc,
 `en_US.UTF-8`). It waits for the server over TCP, since the entrypoint's temporary init-time server
