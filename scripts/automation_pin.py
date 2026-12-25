@@ -92,7 +92,9 @@ def scan_text(path: str, text: str) -> list[Pin]:
 def scan(workflows: Path = WORKFLOWS) -> list[Pin]:
     pins: list[Pin] = []
     for path in sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")]):
-        pins.extend(scan_text(f"{path.parent.parent.name}/{path.parent.name}/{path.name}", path.read_text(encoding="utf-8", newline="")))
+        # read_bytes, not read_text(newline=""): the newline argument needs Python 3.13, and the
+        # ubuntu-24.04 runner's python3 is 3.12. Decoding the raw bytes keeps a bare CR visible.
+        pins.extend(scan_text(f"{path.parent.parent.name}/{path.parent.name}/{path.name}", path.read_bytes().decode("utf-8")))
     return pins
 
 
