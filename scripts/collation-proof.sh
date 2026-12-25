@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
-# Proves the image leaves collation unchanged: initialises a cluster and builds text indexes under
-# the base image main pins (the released one; on a base bump, the previous base), then reads the SAME
-# data under the new image and compares text ordering (sort, lower(), index order) and runs amcheck
-# with heapallindexed. When the new image is a newer PostgreSQL major, the data directory is carried
-# over the way a server is upgraded: pg_upgrade (copy mode) run on Alpine with the old image's
-# binaries, so the proof also covers pgvector data and its HNSW index across the upgrade. As a
+# Proves the image leaves collation and pgvector data unchanged: initialises a cluster and builds text
+# indexes under the last RELEASED GrooveMap image (pinned by digest in baseline/Dockerfile), then reads
+# the SAME data under the new image and compares text ordering (sort, lower(), index order) and runs
+# amcheck with heapallindexed. Whenever the baseline ships pgvector (the released image does), it also
+# seeds vector rows and an HNSW index under it, and under the new image runs ALTER EXTENSION vector
+# UPDATE, checks the extension reached the new image's version and that the old index still answers
+# the same nearest-neighbour query: for a bump of pgvector on the same major as much as for a new
+# major. When the new image is a newer PostgreSQL major, the data directory is carried over the way a
+# server is upgraded: pg_upgrade (copy mode) run on Alpine with the old image's binaries. As a
 # control it loads the same rows into Debian's glibc postgres image, whose ordering must differ, so
 # the probe is shown to tell the two libcs apart. Disposable: removes its containers and volumes.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# The proof starts from the base main already pins (COLLATION_BASELINE_REF), so a base bump is read
-# against the previous base, not against itself. On main, or without that ref, it is the current base.
-old="${BASELINE_IMAGE:-$(python3 "${root}/scripts/image_inputs.py" baseline "${COLLATION_BASELINE_REF:-origin/main}")}"
+# The proof starts from the last released image, a digest pinned in baseline/Dockerfile (never a
+# floating tag), so a base or pgvector bump is read against data the previous release wrote.
+old="${BASELINE_IMAGE:-$(python3 "${root}/scripts/image_inputs.py" released)}"
 new="${IMAGE:-groovemap-postgres:local}"
+# The proof never builds: it reads the image `just image` built (CI builds it once, in the install step).
+if ! docker image inspect "${new}" >/dev/null 2>&1; then
+    echo "FAIL: image ${new} is not present locally; run \`just image\` first" >&2
+    exit 1
+fi
 out="${COLLATION_PROOF_DIR:-${root}/dist/collation-proof}"
 volume="groovemap-postgres-collation-$$"
 mkdir -p "${out}"
@@ -21,7 +29,14 @@ mkdir -p "${out}"
 major() { docker run --rm --entrypoint postgres "$1" --version | sed -E 's/.* ([0-9]+)[.a-z].*/\1/'; }
 old_major="$(major "${old}")"
 new_major="$(major "${new}")"
-control="${CONTROL_IMAGE:-postgres:${new_major}}"
+# The glibc control is pinned by digest in control/Dockerfile, where Dependabot bumps it with the
+# base; CONTROL_IMAGE overrides it. A pin of another major is no control for this image.
+control="${CONTROL_IMAGE:-$(python3 "${root}/scripts/image_inputs.py" control)}"
+control_tag="${control%%@*}"
+if [[ -z "${CONTROL_IMAGE:-}" && "${control_tag#*:}" != "${new_major}" ]]; then
+    echo "FAIL: control/Dockerfile pins ${control}, not PostgreSQL ${new_major}; set CONTROL_IMAGE or fix the pin" >&2
+    exit 1
+fi
 
 cleanup() {
     docker rm --force --volumes "${volume}-old" "${volume}-new" "${volume}-control" >/dev/null 2>&1 || true
@@ -45,8 +60,8 @@ start() {
 run_sql() { docker exec -i "$1" psql -X -v ON_ERROR_STOP=1 -U postgres -d groovemap -q; }
 data_on() { echo --volume "$1:/var/lib/postgresql/data" --env PGDATA=/var/lib/postgresql/data/pgdata; }
 
-# pgvector rows and an HNSW index, read back through the index: carried across a major upgrade, the
-# vector data and the index must answer exactly as they did under the old image.
+# pgvector rows and an HNSW index, read back through the index: carried to the new image (across a
+# major upgrade or not), the vector data and the index must answer exactly as they did under the old.
 vector_seed() {
     run_sql "$1" <<'SQL'
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -65,20 +80,34 @@ SELECT 'vector_knn=' || string_agg(id::text, ',') FROM (SELECT id FROM vector_pr
 SQL
 }
 
+# The installed extension version, and the one the image ships (what ALTER EXTENSION ... UPDATE moves to).
+vector_version() {
+    docker exec "$1" psql -X -U postgres -d groovemap -Atc \
+        "SELECT e.extversion || ' ' || a.default_version FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname = 'vector'"
+}
+# The nearest-neighbour query must go through the HNSW index the old image built, not a scan.
+vector_uses_index() {
+    docker exec "$1" psql -X -U postgres -d groovemap -Atc \
+        "SET enable_seqscan = off; EXPLAIN SELECT id FROM vector_probe ORDER BY embedding <-> '[40,40,40]' LIMIT 10" | grep vector_probe_hnsw >/dev/null
+}
+
 echo "== ${old} (PostgreSQL ${old_major}): initdb, load, index"
 read -ra old_data <<<"$(data_on "${volume}")"
 start "${volume}-old" "${old}" "${old_data[@]}"
 run_sql "${volume}-old" < "${root}/sql/collation-seed.sql"
 run_sql "${volume}-old" < "${root}/sql/collation-probe.sql" | tee "${out}/old.txt"
-# pgvector is checked across a major upgrade when the old image ships it (the released GrooveMap
-# image does; the official base does not): BASELINE_IMAGE=ghcr.io/groovemap-music/postgres:<tag>.
+# pgvector is checked whenever the baseline ships it, on any major move or none: the released
+# GrooveMap image does, the official base does not (BASELINE_IMAGE=postgres:<tag> skips the leg).
 with_vector=false
-if [[ "${old_major}" != "${new_major}" ]] && docker exec "${volume}-old" test -f /usr/local/share/postgresql/extension/vector.control; then
+if docker exec "${volume}-old" test -f /usr/local/share/postgresql/extension/vector.control; then
     with_vector=true
 fi
 if [[ "${with_vector}" == true ]]; then
     vector_seed "${volume}-old"
     vector_probe "${volume}-old" | tee -a "${out}/old.txt"
+    old_vector_version="$(vector_version "${volume}-old")"
+else
+    echo "== ${old} ships no pgvector: the vector leg is skipped"
 fi
 docker stop --timeout 30 "${volume}-old" >/dev/null
 
@@ -116,6 +145,19 @@ if docker exec "${volume}-new" test -f /var/lib/postgresql/data/update_extension
 fi
 run_sql "${volume}-new" < "${root}/sql/collation-probe.sql" | tee "${out}/new.txt"
 if [[ "${with_vector}" == true ]]; then
+    # The index the previous pgvector built answers first, as the server would after a bare image swap.
+    # pgvector's notes (checked for 0.8.7 -> 1.0) ask for no REINDEX on upgrade, so none is run: a
+    # release that does must add it here, and this leg then shows the old index unreadable until it is.
+    vector_uses_index "${volume}-new" || { echo "FAIL: the HNSW index is not used under ${new}" >&2; exit 1; }
+    echo 'ALTER EXTENSION vector UPDATE;' | run_sql "${volume}-new"
+    new_vector_version="$(vector_version "${volume}-new")"
+    installed="${new_vector_version% *}"
+    shipped="${new_vector_version#* }"
+    if [[ "${installed}" != "${shipped}" ]]; then
+        echo "FAIL: after ALTER EXTENSION vector UPDATE pgvector is ${installed}, but ${new} ships ${shipped}" >&2
+        exit 1
+    fi
+    echo "vector extension: ${old_vector_version% *} -> ${installed}"
     vector_probe "${volume}-new" | tee -a "${out}/new.txt"
 fi
 

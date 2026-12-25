@@ -18,6 +18,9 @@ format-check:
 lint:
     uv run ruff check .
     uv run python scripts/image_inputs.py check
+    uv run python scripts/release_smoke.py check
+    uv run python scripts/readme_usage.py check
+    uv run python scripts/changelog_check.py check
     python3 -I -B scripts/automation_pin.py check
 
 typecheck:
@@ -77,6 +80,32 @@ hygiene *args:
     fi
     exec python3 -I -B "$script" "$@"
 
+# Network, read-only: fails unless the Dockerfile pins the build its base tag points to now (CI runs it weekly).
+base-current:
+    docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py tag)" | uv run python scripts/image_inputs.py current
+
+# Network, read-only, anonymous: fails, naming the tag, unless the Dockerfile pins pgvector's newest release at its tag's commit (CI runs it weekly).
+pgvector-current:
+    GIT_TERMINAL_PROMPT=0 git ls-remote --tags https://github.com/pgvector/pgvector.git | uv run python scripts/image_inputs.py pgvector-current
+
+# Network, read-only: fails unless the `# syntax=` line pins the build docker/dockerfile:1 points to now (CI runs it weekly).
+syntax-current:
+    docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py syntax-tag)" | uv run python scripts/image_inputs.py syntax-current
+
+# Offline: after a base bump to a new PostgreSQL minor (`just image` names the version), sets the
+# version to <MAJOR.MINOR>.0 in pyproject.toml, uv.lock and README.md, adds a CHANGELOG.md entry, and
+# checks the result. Refuses a new major or an older minor.
+bump-postgres version:
+    uv run python scripts/bump_postgres.py {{version}}
+    uv lock --check --offline
+    uv run python scripts/readme_usage.py check
+    uv run python scripts/image_inputs.py postgres-version
+
+# Offline: after a Dependabot base bump (which rewrites only the FROM line), sets the base.name and
+# base.digest labels to the FROM line in place; a second run changes nothing.
+sync-base-labels:
+    uv run python scripts/image_inputs.py sync-labels
+
 audit:
     uv run pip-audit
 
@@ -96,6 +125,8 @@ build:
 image:
     IMAGE={{image_tag}} bash scripts/smoke-image.sh
 
+# CI's install step: the image is this repository's built artifact, so installing it is building and smoking it, once.
+# `collation-proof` then reuses that image; CI's image-command stays empty.
 install-check: image
 
 # Opens a data directory initialised under the pinned base with the locally built image and proves

@@ -1,0 +1,110 @@
+"""The collation proof's pgvector leg: when it runs, and what it asserts, against a stand-in for docker.
+
+The script is run for real; only `docker` is faked, so the decisions (seed under the baseline, update the
+extension under the candidate, compare versions and answers) are the script's own.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import image_inputs
+
+
+ROOT = Path(__file__).resolve().parents[1]
+# The tests run this script; setting COLLATION_PROOF_SCRIPT points them at another revision of it.
+SCRIPT = Path(os.environ.get("COLLATION_PROOF_SCRIPT", ROOT / "scripts/collation-proof.sh"))
+BASH = shutil.which("bash")
+
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_DIR}/calls"
+case "$1" in
+    run)
+        if [[ "$*" == *"--version"* ]]; then echo "postgres (PostgreSQL) 19.0"; fi
+        exit 0 ;;
+    exec)
+        if [[ "$2" == -i ]]; then
+            cat >>"${FAKE_DIR}/sql-$3"
+            if [[ "$3" == *-control ]]; then echo "sort_md5=glibc"; else echo "sort_md5=musl"; fi
+            exit 0
+        fi
+        case "$*" in
+            *vector.control*) [[ "${FAKE_VECTOR}" == yes ]] ;;
+            *update_extensions.sql*) exit 1 ;;
+            *extversion*)
+                if grep -qs "ALTER EXTENSION" "${FAKE_DIR}/sql-$2"; then echo "${FAKE_EXT_AFTER}"; else echo "${FAKE_EXT}"; fi ;;
+            *EXPLAIN*) echo "Index Scan using vector_probe_hnsw on vector_probe" ;;
+            *) exit 0 ;;
+        esac ;;
+    *) exit 0 ;;
+esac
+"""
+
+
+def _proof(
+    tmp_path: Path, *, vector: bool = True, ext_after: str = "0.8.7 0.8.7", baseline: str | None = "baseline:old"
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    fake = tmp_path / "fake"
+    (fake / "bin").mkdir(parents=True)
+    (fake / "bin/docker").write_text(FAKE_DOCKER)
+    (fake / "bin/docker").chmod(0o755)
+    (fake / "bin/sleep").write_text("#!/bin/sh\n")
+    (fake / "bin/sleep").chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "IMAGE": "candidate:new",
+        "CONTROL_IMAGE": "control:19",
+        "FAKE_DIR": str(fake),
+        "FAKE_VECTOR": "yes" if vector else "no",
+        "FAKE_EXT": "0.8.6 0.8.7",
+        "FAKE_EXT_AFTER": ext_after,
+        "COLLATION_PROOF_DIR": str(tmp_path / "out"),
+    }
+    env.pop("BASELINE_IMAGE", None)
+    if baseline:
+        env["BASELINE_IMAGE"] = baseline
+    assert BASH
+    result = subprocess.run([BASH, str(SCRIPT)], cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=60)  # noqa: S603
+    return result, fake
+
+
+def _sql(fake: Path, side: str) -> str:
+    files = sorted(fake.glob(f"sql-*-{side}"))
+    return "".join(file.read_text() for file in files)
+
+
+def test_a_baseline_with_pgvector_runs_the_leg_on_the_same_major(tmp_path: Path) -> None:
+    # Both images are PostgreSQL 19 here: before, the leg ran only across a major move.
+    result, fake = _proof(tmp_path)
+    assert result.returncode == 0, result.stderr
+    old, new = _sql(fake, "old"), _sql(fake, "new")
+    assert "CREATE INDEX vector_probe_hnsw ON vector_probe USING hnsw" in old
+    assert "ALTER EXTENSION vector UPDATE" in new
+    assert "vector_knn" in new
+    assert "vector extension: 0.8.6 -> 0.8.7" in result.stdout
+
+
+def test_a_baseline_without_pgvector_skips_the_leg(tmp_path: Path) -> None:
+    result, fake = _proof(tmp_path, vector=False)
+    assert result.returncode == 0, result.stderr
+    assert "vector" not in _sql(fake, "old") + _sql(fake, "new")
+    assert "the vector leg is skipped" in result.stdout
+
+
+def test_the_extension_not_reaching_the_candidates_version_fails(tmp_path: Path) -> None:
+    result, _ = _proof(tmp_path, ext_after="0.8.6 0.9.0")
+    assert result.returncode == 1
+    assert "pgvector is 0.8.6, but candidate:new ships 0.9.0" in result.stderr
+
+
+def test_the_default_baseline_is_the_released_image_pinned_in_the_repo(tmp_path: Path) -> None:
+    result, fake = _proof(tmp_path, baseline=None)
+    assert result.returncode == 0, result.stderr
+    released = image_inputs.released((ROOT / "baseline/Dockerfile").read_text())
+    started = [line for line in (fake / "calls").read_text().splitlines() if line.startswith("run --detach")]
+    assert started[0].endswith(f" {released}")
+    assert "@sha256:" in released

@@ -24,11 +24,68 @@ jobs:
       license-command: just license-check
       secret-scan-command: just secret-scan
       package-command: just build
+      # The image is this repository's built artifact: its install step builds it and smokes it, once.
+      # The reusable workflow runs install, integration and image as steps of ONE job on one runner
+      # (in that order), so the integration step reuses the image the install step built, and
+      # image-command stays empty: it would run last and build and smoke the image a second time.
       install-command: just install-check
-      image-command: just image
-      integration-command: just image && just collation-proof
+      integration-command: just collation-proof
       coverage-files: coverage.xml
       coverage-flags: python,image
+
+  # Upstream rebuilds postgres:19-alpine in place under the same tag. On the weekly run this job fails
+  # while main pins anything but the build the tag points to now, until the bump is merged and
+  # released (README: How long a base rebuild may wait). `just lint` refuses a ci.yml without it.
+  base-current:
+    name: Pinned base is the current postgres:19-alpine
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker buildx imagetools inspect --raw "$(python3 scripts/image_inputs.py tag)" | python3 scripts/image_inputs.py current
+
+  # pgvector is pinned by ARG PGVECTOR_VERSION/PGVECTOR_COMMIT and fetched with git clone, which no
+  # Dependabot ecosystem reads. On the weekly run this job fails, naming the tag, while a newer
+  # vX.Y.Z release exists or the pinned tag no longer peels to PGVECTOR_COMMIT. Anonymous and
+  # read-only: pgvector is public. `just lint` refuses a ci.yml without it.
+  pgvector-current:
+    name: Pinned pgvector is the newest release
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git ls-remote --tags https://github.com/pgvector/pgvector.git | python3 scripts/image_inputs.py pgvector-current
+
+  # The `# syntax=` line pins the BuildKit frontend by digest; Dependabot's docker ecosystem reads
+  # FROM lines only. On the weekly run this job fails while docker/dockerfile:1 points to another
+  # build. `just lint` refuses a ci.yml without it.
+  syntax-current:
+    name: Pinned Dockerfile frontend is the current docker/dockerfile:1
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker buildx imagetools inspect --raw "$(python3 scripts/image_inputs.py syntax-tag)" | python3 scripts/image_inputs.py syntax-current
 
   # The caller's own check that each automation pin is the release its '# vX.Y.Z' comment names. It
   # is not part of the reusable job, which runs the code the pin selects. Make it a required check.

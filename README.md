@@ -20,13 +20,90 @@ order of every existing text index is unchanged.
 The Dockerfile is the lock file:
 
 - the base, `postgres:19-alpine`, by manifest digest. It matches the digest deployment reviews for
-  its `postgres` service. Dependabot bumps the digest within the major; a new major is a deliberate migration.
+  its `postgres` service. Dependabot bumps the digest within the major (see
+  [How long a base rebuild may wait](#how-long-a-base-rebuild-may-wait)); a new major is a deliberate migration.
 - pgvector, by release tag, checked against that tag's commit during the build. A moved tag fails
-  the build.
+  the build. No Dependabot ecosystem reads these two `ARG` lines; the weekly CI run checks them (see
+  [Pins Dependabot cannot see](#pins-dependabot-cannot-see)).
+- the BuildKit frontend, `docker/dockerfile:1`, by digest on the `# syntax=` line. Dependabot's
+  docker ecosystem reads `FROM` lines only, so the weekly CI run checks this one too.
 
-`just check` refuses a Dockerfile that drops either pin, leaves the base, or adds a second build
-stage or layer. The base's PostgreSQL release is in the version: `v19.0.0` is PostgreSQL 19.0, and
+The image's labels record its base: `org.opencontainers.image.base.name` is the `FROM` line's
+reference (`docker.io/library/postgres:19-alpine`) and `org.opencontainers.image.base.digest` its
+digest. Dependabot rewrites only the `FROM` line, so `just check` fails on its pull request until
+both labels match it again, and names the fix: `just sync-base-labels` (offline) rewrites them from
+the `FROM` line in place, and a second run changes nothing. `org.opencontainers.image.licenses` is this
+project's own license, MIT (`LICENSE`, `pyproject.toml`), and `dist/sbom.json` and
+`dist/THIRD_PARTY_NOTICES.json` state the same; PostgreSQL's and pgvector's PostgreSQL License are on
+their own components there and in `NOTICE`, and the base's Alpine packages are in BuildKit's SBOM.
+`just image` passes the commit and its commit time, as the release does, so a local build has no
+empty `created` or `revision` label, and it fails if the built image's labels are wrong.
+
+`just check` refuses a Dockerfile that drops any of these pins, leaves the base, adds a second build stage
+or RUN layer, uses any instruction but `FROM`, `ARG`, `RUN` and `LABEL` (in any case), or lets the
+one RUN do more than build pgvector (no `||`, `;` or pipes, and only the pinned build tools
+installed). It cannot see what the base's digest is under its tag (the weekly CI run compares it)
+or what the build does to the filesystem; `just image` does, by checking that the built image is
+the pinned base plus exactly one layer, with the base's config apart from its labels. The base's PostgreSQL release is in the version: `v19.0.0` is PostgreSQL 19.0, and
 the last number is this repository's own revision for that release (a base digest or pgvector bump).
+
+## How long a base rebuild may wait
+
+Upstream rebuilds `postgres:19-alpine` in place, under the same tag, when Alpine or docker-library's
+packaging changes: PostgreSQL 19.0 was rebuilt on 2026-12-08 (Alpine 3.25) and again on 2026-12-16.
+A rebuild waits **at most 14 days** from upstream's build to a published release of this image:
+
+1. Dependabot proposes the digest bump on its weekly Monday run, so within 7 days.
+2. Within 7 days after that, the bump gets its base labels (`just sync-base-labels`, committed to
+   Dependabot's branch), is merged, proved with `just image` and `just collation-proof`
+   (CI's install and integration steps run them: the image is built and smoked once, then reused), and released as the next `v19.x.y` revision.
+
+The weekly scheduled CI run also runs the `base-current` job (`just base-current` locally, read-only
+network). It reads the index `postgres:19-alpine` points to from the registry and fails while the
+Dockerfile pins any other build, naming both digests and how long ago upstream built the missing
+one. A red `base-current` means a rebuild is waiting: merge the open Dependabot bump, or bump the
+digest by hand, then release it. It compares with the newest build, so a second rebuild keeps it red
+rather than starting the wait again. It checks main's pin; cutting the release is still the
+operator's step. `just lint` refuses a `ci.yml` without it. `release/18` keeps the same window for
+`postgres:18-alpine` through its own Dependabot entry; the scheduled run covers `main` only.
+
+## A Dependabot bump to a new PostgreSQL minor
+
+When upstream's `postgres:19-alpine` moves to a new minor (19.0 to 19.1, often a security release),
+Dependabot's pull request changes only the base digest. Its CI goes red on purpose: `just image`
+checks that `SHOW server_version` is the MAJOR.MINOR in `pyproject.toml`'s version, and fails with
+`run: just bump-postgres 19.1` naming the version the image runs. The named step is:
+
+1. Check out the Dependabot branch and run `just bump-postgres <MAJOR.MINOR>` with the version CI
+   printed (offline). It sets the version to `<MAJOR.MINOR>.0` in `pyproject.toml`, in `uv.lock`'s
+   entry for this project and in "Using it" below, and adds a `CHANGELOG.md` Unreleased entry naming
+   the base digest, and sets the Dockerfile's two `org.opencontainers.image.base.*` labels to the
+   new `FROM` line (what `just sync-base-labels` does). Then it checks the lock
+   (`uv lock --check --offline`) and the README.
+2. Commit the change to the same pull request and push. `just image` (CI's install step) passes once the version matches.
+3. Release it as `v<MAJOR.MINOR>.0` (tagging needs operator approval).
+
+The recipe refuses a new major (a `pg_upgrade` migration, not a bump), a minor no newer than the
+current one, and a Dockerfile whose base is another major. A digest bump that stays on the same minor
+needs only `just sync-base-labels`, committed to Dependabot's branch; it is released as the next revision. `release/18` has no recipe until it is
+ported there, so on that branch make the same four edits by hand.
+
+## Pins Dependabot cannot see
+
+pgvector is fetched with `git clone`, and the `# syntax=` frontend is a parser directive, so neither
+reaches a Dependabot ecosystem. The weekly scheduled CI run checks both, read-only:
+
+- `pgvector-current` (`just pgvector-current` locally) runs an anonymous
+  `git ls-remote --tags https://github.com/pgvector/pgvector.git`. It fails while a `vX.Y.Z` release
+  newer than `PGVECTOR_VERSION` exists, naming that tag and its commit (pre-release tags such as
+  `-rc1` don't count), and while `PGVECTOR_VERSION`'s tag is gone or no longer resolves to
+  `PGVECTOR_COMMIT` (for an annotated tag, the commit its `^{}` line names). A red
+  `pgvector-current` means a pgvector bump is waiting: set both `ARG`s, run `just image` and
+  `just collation-proof`, and release it as the next revision.
+- `syntax-current` (`just syntax-current` locally) reads the index `docker/dockerfile:1` points to
+  and fails while the `# syntax=` line pins any other build, naming both digests.
+
+`just lint` refuses a `ci.yml` without either job.
 
 ## Release lines
 
@@ -50,6 +127,58 @@ Branch protection is not set in this repository:
 (`tofu/repositories.tf`).
 
 ## Using it
+
+The image is public. The current release is `v19.0.2`:
+
+```bash
+docker pull ghcr.io/groovemap-music/postgres:v19.0.2
+```
+
+Pin what you deploy by the release's index digest, not the tag;
+`docker buildx imagetools inspect ghcr.io/groovemap-music/postgres:v19.0.2` prints it. To check that
+the image is the one this repository's tag built and attested (automation's reusable release
+workflow signs the attestation, so name it as the signer):
+
+```bash
+gh attestation verify oci://ghcr.io/groovemap-music/postgres:v19.0.2 \
+  --repo groovemap-music/postgres \
+  --signer-workflow groovemap-music/automation/.github/workflows/reusable-release.yml \
+  --source-ref refs/tags/v19.0.2
+```
+
+To run it, initialise the cluster the way GrooveMap's servers are (libc, `en_US.UTF-8`) and pass
+the two settings below:
+
+```bash
+docker run --detach --name groovemap-postgres \
+  --env POSTGRES_PASSWORD=change-me --env POSTGRES_DB=groovemap \
+  --env POSTGRES_INITDB_ARGS="--locale-provider=libc --locale=en_US.UTF-8" \
+  --volume groovemap-postgres:/var/lib/postgresql --publish 127.0.0.1:5432:5432 \
+  ghcr.io/groovemap-music/postgres:v19.0.2 \
+  -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_utility=off
+```
+
+The same in Compose:
+
+```yaml
+services:
+  postgres:
+    image: ghcr.io/groovemap-music/postgres:v19.0.2
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track_utility=off"]
+    environment:
+      POSTGRES_DB: groovemap
+      POSTGRES_PASSWORD: change-me
+      POSTGRES_INITDB_ARGS: "--locale-provider=libc --locale=en_US.UTF-8"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5432:5432"
+volumes:
+  postgres-data:
+```
+
+`just lint` refuses a README whose tag is not `v` + the `pyproject.toml` version, or is older than
+the newest git tag of its major, so a release bumps it in the same change (`scripts/readme_usage.py`).
 
 A server running this image needs:
 
@@ -87,9 +216,11 @@ shows both (below).
 mise install
 just setup            # fetches the pinned publication-hygiene script (network), then syncs dependencies
 just check            # offline: formatting, lint, the Dockerfile pin policy, types, tests, publication hygiene
+just base-current     # network, read-only: is the pinned base the build postgres:19-alpine points to now?
 just image            # build locally (never pushed) and smoke-test a disposable container
 just collation-proof  # needs `just image` first; proves collation is unchanged
 just release-dry-run  # release evidence in dist/, without publishing
+just bump-postgres 19.1  # offline: carry a base's new PostgreSQL minor into the version (see above)
 just hygiene --base origin/main  # publication hygiene on its own (a repository extension, see below)
 ```
 
@@ -114,18 +245,26 @@ only the operator can. There is no CODEOWNERS file here; add one covering `.gith
 `scripts/automation_pin.py` if the ruleset should require review of them.
 
 `just image` initialises a cluster the way GrooveMap's servers are initialised (libc,
-`en_US.UTF-8`). It checks that `vector` and `pg_stat_statements` install, that an HNSW index builds
-and answers queries, and that `track_utility=off` keeps `ALTER ROLE ... PASSWORD` out of
-`pg_stat_statements`. It also checks that text is ordered by musl's rules, that pgvector's license is
-in the image, and that no compiler or git is left behind.
+`en_US.UTF-8`). It waits for the server over TCP, since the entrypoint's temporary init-time server
+answers only on the unix socket. If the server doesn't come up, it prints the container's log and
+fails. It checks that `vector` installs at the version the Dockerfile pins, that an HNSW index
+is used and returns the same nearest rows as an exact sequential scan, and that
+`pg_stat_statements` records an ordinary query while `track_utility=off` keeps
+`ALTER ROLE ... PASSWORD` out of it. It also checks that text is ordered by musl's rules, that
+pgvector's license is in the image, and that no compiler or git is left behind.
 
-`just collation-proof` initialises a data directory and builds text indexes under the base main
-pins, then opens that same directory with the new image. When the new image is a newer major, it
-first carries the directory over with `pg_upgrade` (copy mode, on Alpine, with the old image's
-binaries); with `BASELINE_IMAGE` set to a released image of this repository it also carries pgvector
-rows and an HNSW index and checks they answer identically. It compares sort order, `lower()` order and index
+`just collation-proof` initialises a data directory and builds text indexes under the last released
+GrooveMap image (`baseline/Dockerfile`, a tag and index digest that Dependabot moves once a release
+is published; `BASELINE_IMAGE` overrides it), then opens that same directory with the new image. When
+the new image is a newer major, it first carries the directory over with `pg_upgrade` (copy mode, on
+Alpine, with the old image's binaries). Whenever the baseline ships pgvector (a released image does),
+on any major move or none, it also seeds vector rows and an HNSW index under it; under the new image
+it checks the index is used, runs `ALTER EXTENSION vector UPDATE`, checks pgvector reached the version
+the image ships, and that the nearest-neighbour query returns the same rows. A pgvector bump is
+therefore read against an index the previous release built. pgvector's upgrade notes (0.8.7 to 1.0)
+ask for no `REINDEX`; the proof would show the old index failing if a release required one. It compares sort order, `lower()` order and index
 order over 50,000 mixed-script strings, and runs `amcheck` (`bt_index_parent_check` with
-`heapallindexed`). As a control it loads the same rows into Debian's glibc `postgres` of the new major, whose order
+`heapallindexed`). As a control it loads the same rows into Debian's glibc `postgres` of the new major (pinned by digest in `control/Dockerfile`, which Dependabot bumps on `main`; `release/18` still floats its control until a backport adds that file), whose order
 must differ; that shows the probe can detect a collation change.
 
 ## Releasing
@@ -142,8 +281,21 @@ builds on its own native runner, never under emulation, and the tag is pushed on
 The index and each platform's image are attested. `release/18` runs its own copy of `release.yml`,
 so this does not change what a v18 tag publishes.
 
+Once the index is published, the release's `smoke` job runs `scripts/smoke-image.sh` on each
+platform's native runner (`ubuntu-24.04`, `ubuntu-24.04-arm`) against the exact platform image the
+tag's index points to, by digest, with `SKIP_BUILD=1`. It is the only automation that starts an
+arm64 image. A platform image that fails the smoke test fails the release; the tag is already
+public by then, so do not pin that release, and cut a fixed one. `just lint` refuses a
+`release.yml` whose smoke job no longer runs every published platform natively
+(`scripts/release_smoke.py`).
+
 After a release, deployment and the shared server each review the published index digest and pin it,
 so each host pulls its native platform.
+
+## Security
+
+Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes. It also lists the supported
+release lines and how a base-image or pgvector fix reaches a release.
 
 ## License
 

@@ -23,3 +23,75 @@ jobs:
       platforms: linux/amd64,linux/arm64
       build-context: .
       dockerfile: Dockerfile
+
+  # The reusable workflow publishes each platform's image and the index without ever starting
+  # them, and CI's smoke test runs only on amd64. This job runs the image that was published, on
+  # each platform's native runner, and fails the release if it does not work. `just lint` refuses a
+  # release.yml that drops a published platform from it (scripts/release_smoke.py).
+  smoke:
+    name: Smoke-test published ${{ matrix.platform }} image
+    needs: publish
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify native runner
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          RUNNER_ARCHITECTURE: ${{ runner.arch }}
+          RUNNER_OPERATING_SYSTEM: ${{ runner.os }}
+        run: |
+          case "${PLATFORM}" in
+            linux/amd64) expected_architecture=X64 ;;
+            linux/arm64) expected_architecture=ARM64 ;;
+            *)
+              echo "::error::unsupported image platform: ${PLATFORM}"
+              exit 1
+              ;;
+          esac
+          if [[ "${RUNNER_OPERATING_SYSTEM}" != "Linux" || "${RUNNER_ARCHITECTURE}" != "${expected_architecture}" ]]; then
+            echo "::error::${PLATFORM} must run on a native Linux ${expected_architecture} runner, not ${RUNNER_OPERATING_SYSTEM} ${RUNNER_ARCHITECTURE}"
+            exit 1
+          fi
+
+      - name: Log in to GHCR
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io --username "${GHCR_USER}" --password-stdin
+
+      - name: Resolve the published platform image
+        id: image
+        shell: bash
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/postgres
+          TAG: ${{ github.ref_name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          index="$(docker buildx imagetools inspect --raw "${IMAGE}:${TAG}")"
+          digest="$(printf '%s' "${index}" | python3 scripts/release_smoke.py platform-digest "${PLATFORM}")"
+          echo "reference=${IMAGE}@${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Smoke-test the published image
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+          SKIP_BUILD: "1"
+        run: bash scripts/smoke-image.sh

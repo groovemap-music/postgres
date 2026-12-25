@@ -2,8 +2,16 @@
 
 The Dockerfile is this repository's lock file: it pins the official postgres:19-alpine base by
 manifest digest and pgvector by release tag and commit. `check` refuses a Dockerfile that loosens
-any of those pins; `release` writes the release evidence the reusable release workflow attests
-(the inputs record, a third-party notice, a CycloneDX SBOM and SHA256SUMS) from the same values.
+any of those pins; `current` (fed the tag's index from the registry, weekly in CI) refuses a pin
+that is no longer the build its tag points to; `pgvector-current` (fed `git ls-remote --tags` of
+pgvector, weekly in CI) refuses a pgvector pin that is not the newest release or not its tag's
+commit; `syntax-current` does for the `# syntax=` frontend what `current` does for the base;
+`check` also holds the base labels to the FROM line and the licenses label to pyproject.toml's
+license, `sync-labels` rewrites the base labels from the FROM line after a Dependabot bump, and
+`image-labels` holds a built image's labels to the same values;
+`release` writes the release evidence the reusable
+release workflow attests (the inputs record, a third-party notice, a CycloneDX SBOM and SHA256SUMS)
+from the same values.
 
 Standard library only, so `just check` needs nothing but Python.
 """
@@ -14,11 +22,13 @@ import hashlib
 import json
 import os
 import re
-import subprocess
+import shlex
 import sys
 import tomllib
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,13 +40,34 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE_REPOSITORY = "postgres"
 POSTGRES_MAJOR = "19"
 BASE_TAG = re.compile(rf"{POSTGRES_MAJOR}(?:\.\d+)?-alpine(?:3\.\d+)?")
-# A released base of any major: what a collation proof starts from when the major moves.
-ANY_BASE_TAG = re.compile(r"\d+(?:\.\d+)?-alpine(?:3\.\d+)?")
 FROM_LINE = re.compile(r"^FROM\s+(?P<repository>[^\s:@]+):(?P<tag>[^\s@]+)@sha256:(?P<digest>[0-9a-f]{64})\s*$", re.MULTILINE)
 ARG_LINE = re.compile(r"^ARG\s+(?P<name>[A-Z_]+)=(?P<value>\S+)\s*$", re.MULTILINE)
 PGVECTOR_TAG = re.compile(r"v\d+\.\d+\.\d+")
 COMMIT = re.compile(r"[0-9a-f]{40}")
+PGVECTOR_REPOSITORY = "https://github.com/pgvector/pgvector.git"
+# One `git ls-remote --tags` line: an object, then a tag ref, peeled (`^{}`) for an annotated tag.
+LS_REMOTE_LINE = re.compile(r"(?P<object>[0-9a-f]{40})\trefs/tags/(?P<tag>[^\s^]+)(?P<peeled>\^\{\})?")
+# The BuildKit frontend the `# syntax=` directive loads, pinned by digest on the Dockerfile's first
+# line. Dependabot's docker ecosystem reads FROM lines only, so `syntax-current` checks it weekly.
+SYNTAX_LINE = re.compile(r"\A# syntax=(?P<repository>docker/dockerfile):(?P<tag>1)@sha256:(?P<digest>[0-9a-f]{64})[ \t]*\n")
 VERSION = re.compile(r"v?(?P<postgres>\d+\.\d+)\.(?P<revision>\d+)")
+
+# Upstream rebuilds postgres:19-alpine in place (Alpine updates, docker-library fixes) under the same
+# tag. `current` holds the pin to the build the tag points to now; the weekly CI run runs it, so a
+# rebuild main has not taken fails there until it is pinned and released (README: "How long a base
+# rebuild may wait"). The platforms are the ones a release publishes, which the base must carry.
+PLATFORMS = ("linux/amd64", "linux/arm64")
+INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
+CREATED = "org.opencontainers.image.created"
+IMAGE_VERSION = "org.opencontainers.image.version"
+REVISION = "org.opencontainers.image.revision"
+LICENSES = "org.opencontainers.image.licenses"
+# The base the image is built on, as the OCI annotations name it: the FROM line's reference without
+# its digest, fully qualified, and the digest it pins. Dependabot rewrites only the FROM line, so
+# `check` holds these labels to it; a bump that leaves them behind fails there, naming the values.
+BASE_NAME = "org.opencontainers.image.base.name"
+BASE_DIGEST = "org.opencontainers.image.base.digest"
+BASE_REGISTRY = "docker.io/library"
 
 
 @dataclass(frozen=True)
@@ -51,22 +82,21 @@ class ImageInputs:
     def base_reference(self) -> str:
         return f"{self.base_repository}:{self.base_tag}@sha256:{self.base_digest}"
 
+    @property
+    def base_labels(self) -> dict[str, str]:
+        """The org.opencontainers.image.base.* labels the FROM line implies."""
+        return {BASE_NAME: f"{BASE_REGISTRY}/{self.base_repository}:{self.base_tag}", BASE_DIGEST: f"sha256:{self.base_digest}"}
 
-def parse(dockerfile: str, *, any_major: bool = False) -> ImageInputs:
-    """The pinned inputs, or an AssertionError naming the first missing or loosened pin.
 
-    any_major accepts an Alpine base of another PostgreSQL major: a released Dockerfile read as a
-    collation-proof baseline, never the Dockerfile being checked.
-    """
+def parse(dockerfile: str) -> ImageInputs:
+    """The pinned inputs, or an AssertionError naming the first missing or loosened pin."""
     froms = list(FROM_LINE.finditer(dockerfile))
     stages = re.findall(r"^FROM\s", dockerfile, re.MULTILINE)
     assert len(stages) == 1, f"the image is one stage FROM the official base; found {len(stages)} FROM lines"
     assert froms, "FROM must pin repository:tag@sha256:<digest>"
     base = froms[0]
     assert base["repository"] == BASE_REPOSITORY, f"the base must be the official {BASE_REPOSITORY} image, not {base['repository']}"
-    assert (ANY_BASE_TAG if any_major else BASE_TAG).fullmatch(base["tag"]), (
-        f"the base tag must be PostgreSQL {POSTGRES_MAJOR} on Alpine (musl), not {base['tag']}"
-    )
+    assert BASE_TAG.fullmatch(base["tag"]), f"the base tag must be PostgreSQL {POSTGRES_MAJOR} on Alpine (musl), not {base['tag']}"
     args = {match["name"]: match["value"] for match in ARG_LINE.finditer(dockerfile)}
     version = args.get("PGVECTOR_VERSION", "")
     commit = args.get("PGVECTOR_COMMIT", "")
@@ -75,25 +105,421 @@ def parse(dockerfile: str, *, any_major: bool = False) -> ImageInputs:
     return ImageInputs(BASE_REPOSITORY, base["tag"], base["digest"], version, commit)
 
 
+# The only instructions the image may use: the base, build arguments, the one build RUN and labels.
+# Anything else (ENV, ENTRYPOINT, USER, COPY, ADD, ...) changes the base's configuration or adds
+# content the pins do not cover. Instructions are case-insensitive in a Dockerfile, so they are
+# parsed rather than matched as text.
+ALLOWED_INSTRUCTIONS = ("FROM", "ARG", "RUN", "LABEL")
+ALLOWED_ARGS = ("PGVECTOR_VERSION", "PGVECTOR_COMMIT", "BUILD_DATE", "VCS_REF", "VERSION")
+# What the single RUN may execute, each command once its `&&` chain is split: the build installs
+# its toolchain, clones and verifies pgvector, builds and installs it, then removes both.
+ALLOWED_COMMANDS = ("apk", "git", "test", "make", "install", "rm")
+BUILD_DEPS = "apk add --no-cache --virtual .pgvector-build-deps git build-base clang22 llvm22"
+
+
+def instructions(dockerfile: str) -> list[tuple[str, str]]:
+    """The Dockerfile's instructions as (KEYWORD, arguments), however they are cased or wrapped.
+
+    Comment lines (a `# syntax=` directive included) and blank lines are dropped, also inside a
+    continued instruction; a trailing backslash joins the next line.
+    """
+    found: list[tuple[str, str]] = []
+    pending = ""
+    for raw in dockerfile.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        continued = line.endswith("\\")
+        pending += (line[:-1].rstrip() if continued else line) + " "
+        if continued:
+            continue
+        keyword, _, arguments = pending.strip().partition(" ")
+        found.append((keyword.upper(), arguments.strip()))
+        pending = ""
+    if pending.strip():
+        keyword, _, arguments = pending.strip().partition(" ")
+        found.append((keyword.upper(), arguments.strip()))
+    return found
+
+
+def check_instructions(dockerfile: str) -> None:
+    """Only FROM, ARG, RUN and LABEL, one stage, one RUN layer, and no ARG the build does not know."""
+    found = instructions(dockerfile)
+    for keyword, arguments in found:
+        assert keyword in ALLOWED_INSTRUCTIONS, f"the image may use only {', '.join(ALLOWED_INSTRUCTIONS)}; found {keyword} {arguments[:40]}"
+        if keyword == "ARG":
+            name = arguments.partition("=")[0]
+            assert name in ALLOWED_ARGS, f"ARG {name} is not one of {', '.join(ALLOWED_ARGS)}"
+    stages = [arguments for keyword, arguments in found if keyword == "FROM"]
+    assert len(stages) == 1, f"the image is one stage FROM the official base; found {len(stages)} FROM lines"
+    assert found[0][0] == "FROM", "FROM must be the first instruction"
+    runs = sum(keyword == "RUN" for keyword, _ in found)
+    assert runs == 1, f"pgvector is built in exactly one RUN layer; found {runs}"
+
+
+def check_run_commands(run: str) -> None:
+    """The RUN is one `&&` chain of the build's own commands, installing only the pinned toolchain."""
+    assert not re.search(r"\|\||[;`|]|\n", run), "the RUN is one `&&` chain: no `||`, `;`, pipes or backticks, so no check can be skipped"
+    commands = [command.strip() for command in run.split("&&")]
+    for command in commands:
+        assert command.split(" ")[0] in ALLOWED_COMMANDS, f"the RUN may run only {', '.join(ALLOWED_COMMANDS)}; found {command[:40]!r}"
+    installs = [command for command in commands if command.startswith("apk add")]
+    assert installs == [BUILD_DEPS], f"the RUN installs only the build tools ({BUILD_DEPS}); found {installs}"
+
+
 def check_build_recipe(dockerfile: str) -> None:
-    """The pgvector build verifies the commit, stays portable, and leaves no toolchain behind."""
-    runs = [block for block in re.split(r"\n(?=[A-Z]+\s)", dockerfile) if block.startswith("RUN ")]
-    assert len(runs) == 1, f"pgvector is built in exactly one RUN layer; found {len(runs)}"
-    run = runs[0]
-    assert '--branch "${PGVECTOR_VERSION}"' in run, "pgvector must be cloned at PGVECTOR_VERSION"
+    """The image uses only FROM/ARG/RUN/LABEL; its pgvector build verifies the commit, stays portable, and leaves no toolchain."""
+    check_instructions(dockerfile)
+    run = next(arguments for keyword, arguments in instructions(dockerfile) if keyword == "RUN")
+    assert f'--branch "${{PGVECTOR_VERSION}}" {PGVECTOR_REPOSITORY} ' in run, (
+        f"pgvector must be cloned at PGVECTOR_VERSION from {PGVECTOR_REPOSITORY}"
+    )
     assert 'rev-parse HEAD)" = "${PGVECTOR_COMMIT}"' in run, "the clone must be verified against PGVECTOR_COMMIT"
     assert 'OPTFLAGS=""' in run, 'pgvector must build with OPTFLAGS="" (no -march=native)'
     assert "apk add --no-cache --virtual .pgvector-build-deps" in run, "build tools are one virtual package"
     assert "apk del --no-network .pgvector-build-deps" in run, "build tools are removed in the same layer"
     assert "rm -rf /tmp/pgvector" in run, "the pgvector source is removed in the same layer"
     assert "/usr/local/share/licenses/pgvector/LICENSE" in run, "pgvector's license ships in the image"
+    check_run_commands(run)
 
 
-def check(root: Path = ROOT) -> ImageInputs:
-    dockerfile = (root / "Dockerfile").read_text()
+def labels(dockerfile: str) -> dict[str, str]:
+    """Every LABEL the Dockerfile sets, key to value as written (an ARG reference stays `${NAME}`)."""
+    found: dict[str, str] = {}
+    for keyword, arguments in instructions(dockerfile):
+        if keyword != "LABEL":
+            continue
+        for pair in shlex.split(arguments):
+            key, equals, value = pair.partition("=")
+            assert equals, f"LABEL is written key=value; found {pair[:40]!r}"
+            assert key not in found, f"LABEL {key} is set twice"
+            found[key] = value
+    return found
+
+
+def project_license(root: Path = ROOT) -> str:
+    """The license of this repository's own source and image packaging: pyproject.toml's, one SPDX expression.
+
+    LICENSE is MIT, and NOTICE says so. The label, the SBOM's metadata component and the third-party
+    notice all describe this project, so all three use this one value; PostgreSQL's and pgvector's
+    licenses are recorded on their own components, and the base's Alpine packages in BuildKit's SBOM.
+    """
+    found = tomllib.loads((root / "pyproject.toml").read_text())["project"].get("license")
+    assert isinstance(found, str) and found.strip(), "pyproject.toml must state the project's license as an SPDX expression"
+    return found
+
+
+def check_labels(dockerfile: str, inputs: ImageInputs, license_expression: str) -> None:
+    """The base labels name the base the FROM line pins, and the licenses label is the project's license."""
+    found = labels(dockerfile)
+    for key, want in inputs.base_labels.items():
+        have = found.get(key)
+        assert have == want, (
+            f"LABEL {key} is {have!r}, but the FROM line pins {inputs.base_reference} (Dependabot bumps only the FROM line): "
+            f"run `{SYNC_COMMAND}` to set it to {want!r}"
+        )
+    have = found.get(LICENSES)
+    assert have == license_expression, (
+        f"LABEL {LICENSES} is {have!r}, but pyproject.toml licenses this project as {license_expression!r}; "
+        "the label, sbom.json and THIRD_PARTY_NOTICES.json all state that one expression"
+    )
+
+
+SYNC_COMMAND = "just sync-base-labels"
+
+
+def sync_labels(dockerfile: str) -> str:
+    """The Dockerfile with its base.name and base.digest labels rewritten from the FROM line; unchanged if they match.
+
+    Each label must already be written once, as key="value" or key=value; only its value changes, so
+    the rest of the file (comments, continuations, other labels) is kept byte for byte.
+    """
     inputs = parse(dockerfile)
+    for key, want in inputs.base_labels.items():
+        pattern = re.compile(rf'(?<![\w.]){re.escape(key)}=(?:"[^"\n]*"|[^\s"\\]*)')
+        found = list(pattern.finditer(dockerfile))
+        assert len(found) == 1, f"the Dockerfile must set LABEL {key} exactly once to sync it; found {len(found)}"
+        dockerfile = f'{dockerfile[: found[0].start()]}{key}="{want}"{dockerfile[found[0].end() :]}'
+    assert {key: labels(dockerfile).get(key) for key in inputs.base_labels} == inputs.base_labels, "the base labels must be in a LABEL instruction"
+    return dockerfile
+
+
+def check_image_labels(image: dict[str, Any], inputs: ImageInputs, license_expression: str) -> str:
+    """A summary line if a built image (one `docker image inspect` entry) carries the labels it should, else an AssertionError.
+
+    The base labels must name the pinned base, the licenses label the project's license, and the
+    created, revision and version labels must not be empty: `just image` passes the commit's time and
+    the commit, as the release does.
+    """
+    found = image["Config"].get("Labels") or {}
+    want = {**inputs.base_labels, LICENSES: license_expression}
+    wrong = [f"{key}={found.get(key)!r} (want {value!r})" for key, value in want.items() if found.get(key) != value]
+    empty = [key for key in (CREATED, REVISION, IMAGE_VERSION) if not str(found.get(key) or "").strip()]
+    assert not wrong, "the image's labels do not match the Dockerfile's pins: " + "; ".join(wrong)
+    assert not empty, f"the image's {', '.join(empty)} label{'s are' if len(empty) > 1 else ' is'} empty: build it with `just image`"
+    return f"ok: the image's labels name its base {found[BASE_NAME]}@{found[BASE_DIGEST]}, license {found[LICENSES]}, revision {found[REVISION]}"
+
+
+def compare_base(base: dict[str, Any], image: dict[str, Any]) -> str:
+    """A summary line if `image` is `base` plus exactly one layer and the same config, else an AssertionError.
+
+    Both arguments are one `docker image inspect` entry. The Dockerfile policy cannot see what a RUN
+    does to the filesystem, so the built image is held to the base: its layers are the first of the
+    image's, exactly one layer was added, and `.Config` (entrypoint, user, env, volumes, ports, ...)
+    is the base's apart from Labels, which the image sets, and `Image`, the builder's record of the
+    parent image id.
+    """
+    base_layers = base["RootFS"]["Layers"]
+    image_layers = image["RootFS"]["Layers"]
+    assert image_layers[: len(base_layers)] == base_layers, "the image's layers do not start with the base's: it is not built on the pinned base"
+    assert len(image_layers) == len(base_layers) + 1, (
+        f"the image adds {len(image_layers) - len(base_layers)} layers to the base; it adds exactly one (the pgvector RUN)"
+    )
+    ignored = {"Labels", "Image"}
+    base_config = {key: value for key, value in base["Config"].items() if key not in ignored}
+    image_config = {key: value for key, value in image["Config"].items() if key not in ignored}
+    changed = sorted(key for key in base_config.keys() | image_config.keys() if base_config.get(key) != image_config.get(key))
+    assert not changed, f"the image changes the base's config: {', '.join(changed)}"
+    return f"ok: the image is the pinned base plus one layer, with the base's config apart from Labels ({len(base_layers)} base layers)"
+
+
+NOTICE_BASE = re.compile(r"\(docker\.io/library/(?P<repository>[^\s:)]+):(?P<tag>[^\s)]+)\)")
+
+
+def check_notice(notice: str, inputs: ImageInputs) -> None:
+    """NOTICE names the base image the Dockerfile builds FROM, so the licensing text is not about another major."""
+    named = NOTICE_BASE.search(notice)
+    assert named, "NOTICE must name the base image as (docker.io/library/<repository>:<tag>)"
+    found = f"{named['repository']}:{named['tag']}"
+    assert found == f"{inputs.base_repository}:{inputs.base_tag}", (
+        f"NOTICE names {found} but the Dockerfile builds FROM {inputs.base_repository}:{inputs.base_tag}"
+    )
+
+
+def syntax(dockerfile: str) -> tuple[str, str]:
+    """The `# syntax=` frontend as (reference, digest), or an AssertionError if the first line does not pin it."""
+    match = SYNTAX_LINE.match(dockerfile)
+    assert match, "the Dockerfile's first line must pin its frontend: # syntax=docker/dockerfile:1@sha256:<digest>"
+    return f"{match['repository']}:{match['tag']}", match["digest"]
+
+
+CONTROL_FILE = "control/Dockerfile"
+# A reference to an image: `repository:tag`, where the tag may be a shell expansion, with or without a digest.
+IMAGE_REFERENCE = re.compile(
+    r"(?<![\w$/.])(?P<name>[a-z0-9][a-z0-9._-]*(?:/[a-z0-9._-]+)*):(?P<tag>\$\{[^}]+\}|[A-Za-z0-9_][A-Za-z0-9_.-]*)(?P<digest>@sha256:[0-9a-f]{64})?"
+)
+IMAGE_LINE = re.compile(r"docker|FROM|image|IMAGE|_REF")
+# The only image references allowed without a digest, each with the reason.
+UNPINNED_IMAGES = {
+    "groovemap-postgres:local": "the image under test, built from this Dockerfile on the machine running the script; never pulled",
+}
+
+
+def control(dockerfile: str) -> str:
+    """The glibc control image, `postgres:<major>@sha256:<digest>`, or an AssertionError naming the loosened pin.
+
+    The control is Debian's postgres of the supported major: musl and glibc must order text differently
+    or the collation proof cannot tell them apart, so an Alpine tag is refused.
+    """
+    froms = re.findall(r"^FROM\s.*$", dockerfile, re.MULTILINE)
+    assert len(froms) == 1, f"{CONTROL_FILE} is one FROM line; found {len(froms)}"
+    match = FROM_LINE.fullmatch(froms[0])
+    assert match, f"{CONTROL_FILE} must pin its FROM as repository:tag@sha256:<digest>"
+    assert match["repository"] == BASE_REPOSITORY, f"the control must be the official {BASE_REPOSITORY} image, not {match['repository']}"
+    assert match["tag"] == POSTGRES_MAJOR, f"the control tag must be the Debian (glibc) PostgreSQL {POSTGRES_MAJOR} image, not {match['tag']}"
+    return f"{match['repository']}:{match['tag']}@sha256:{match['digest']}"
+
+
+RELEASED_FILE = "baseline/Dockerfile"
+RELEASED_REPOSITORY = "ghcr.io/groovemap-music/postgres"
+RELEASED_TAG = re.compile(r"v\d+\.\d+\.\d+")
+
+
+def released(dockerfile: str) -> str:
+    """The last released GrooveMap image, `ghcr.io/groovemap-music/postgres:v<x.y.z>@sha256:<index digest>`, or an AssertionError.
+
+    The collation proof starts from it, so the data it reads was written by a published image: pgvector
+    included, which the official base does not ship. A floating tag would test whatever it points to today.
+    """
+    froms = re.findall(r"^FROM\s.*$", dockerfile, re.MULTILINE)
+    assert len(froms) == 1, f"{RELEASED_FILE} is one FROM line; found {len(froms)}"
+    match = FROM_LINE.fullmatch(froms[0])
+    assert match, f"{RELEASED_FILE} must pin its FROM as repository:tag@sha256:<digest>"
+    assert match["repository"] == RELEASED_REPOSITORY, f"the baseline must be {RELEASED_REPOSITORY}, not {match['repository']}"
+    assert RELEASED_TAG.fullmatch(match["tag"]), f"the baseline tag must be a release (v<major>.<minor>.<revision>), not {match['tag']}"
+    return f"{match['repository']}:{match['tag']}@sha256:{match['digest']}"
+
+
+def unpinned_images(text: str, name: str) -> list[str]:
+    """Image references in a script, justfile or workflow that carry no @sha256 digest and are not allowlisted."""
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith(("#", "name:")) or not IMAGE_LINE.search(line):
+            continue
+        for match in IMAGE_REFERENCE.finditer(line):
+            reference = f"{match['name']}:{match['tag']}"
+            if not match["digest"] and reference not in UNPINNED_IMAGES:
+                found.append(f"{name}:{number}: {reference}")
+    return found
+
+
+# Named as git tracks it: `justfile` would open on a case-insensitive disk (macOS) and not on Linux CI.
+JUSTFILE = "Justfile"
+
+
+def image_pin_files(root: Path = ROOT) -> list[Path]:
+    """The files check_image_pins reads: the shell scripts, the Justfile and the workflows."""
+    return [*sorted((root / "scripts").glob("*.sh")), root / JUSTFILE, *sorted((root / ".github/workflows").glob("*.yml"))]
+
+
+def check_image_pins(root: Path = ROOT) -> None:
+    """Every image reference in scripts/, the Justfile and the workflows is pinned by digest, or documented in UNPINNED_IMAGES."""
+    files = image_pin_files(root)
+    problems = [problem for file in files for problem in unpinned_images(file.read_text(), str(file.relative_to(root)))]
+    assert not problems, "image references without @sha256:<digest> (pin them, or document the exception in UNPINNED_IMAGES):\n" + "\n".join(problems)
+
+
+def check(root: Path = ROOT, dockerfile: str | None = None) -> ImageInputs:
+    """Every static check on root's files; `dockerfile` stands in for root's Dockerfile when an edit is checked before it is written."""
+    dockerfile = (root / "Dockerfile").read_text() if dockerfile is None else dockerfile
+    inputs = parse(dockerfile)
+    syntax(dockerfile)
     check_build_recipe(dockerfile)
+    check_notice((root / "NOTICE").read_text(), inputs)
+    check_labels(dockerfile, inputs, project_license(root))
+    control((root / CONTROL_FILE).read_text())
+    released((root / RELEASED_FILE).read_text())
+    check_image_pins(root)
     return inputs
+
+
+def current(inputs: ImageInputs, index: bytes, now: datetime | None = None) -> str:
+    """A summary line if the pinned base is the build its tag points to now, else an AssertionError.
+
+    `index` is the tag's index exactly as the registry serves it (`docker buildx imagetools inspect
+    --raw postgres:19-alpine`): its sha256 is the digest the tag resolves to, so the comparison is
+    against the bytes, not a digest anyone reported. A pin that is not the current build fails
+    whatever its age; the message says how long ago upstream built the one main is missing.
+    """
+    digest = hashlib.sha256(index).hexdigest()
+    document = json.loads(index)
+    assert isinstance(document, dict) and document.get("mediaType") in INDEX_TYPES, (
+        f"{inputs.base_repository}:{inputs.base_tag} is not a multi-platform index; a release publishes {', '.join(PLATFORMS)}"
+    )
+    builds: dict[str, dict[str, str]] = {}
+    for entry in document.get("manifests", []):
+        found = entry.get("platform", {}) if isinstance(entry, dict) else {}
+        platform = f"{found.get('os')}/{found.get('architecture')}"
+        if platform in PLATFORMS:
+            builds[platform] = entry.get("annotations", {})
+    missing = [platform for platform in PLATFORMS if platform not in builds]
+    assert not missing, f"{inputs.base_repository}:{inputs.base_tag} no longer carries {', '.join(missing)}, which a release publishes"
+    stamps = sorted(stamp for stamp in (build.get(CREATED) for build in builds.values()) if stamp)
+    built = datetime.fromisoformat(stamps[-1]) if stamps else None
+    release = builds[PLATFORMS[0]].get(IMAGE_VERSION, "version unknown")
+    if digest != inputs.base_digest:
+        if built is None:
+            age = "build date unknown"
+        else:
+            days = ((now or datetime.now(UTC)) - built).days
+            age = f"built {built.date().isoformat()}, {days} day{'' if days == 1 else 's'} ago"
+        raise AssertionError(
+            f"{inputs.base_repository}:{inputs.base_tag} now points to sha256:{digest} ({release}, {age}), "
+            f"but the Dockerfile pins sha256:{inputs.base_digest}. Merge the base bump, run `just image` and "
+            "`just collation-proof`, and release it (README: How long a base rebuild may wait)."
+        )
+    return f"ok: {inputs.base_reference} is what {inputs.base_repository}:{inputs.base_tag} points to ({release})"
+
+
+def pgvector_tags(ls_remote: str) -> dict[str, str]:
+    """Each tag's commit in `git ls-remote --tags` output, or an AssertionError on output that is not that.
+
+    An annotated tag is listed twice, its tag object and then the commit it peels to (`^{}`); a
+    lightweight tag once, as the commit. The build checks the clone's HEAD, which is the commit.
+    """
+    objects: dict[str, str] = {}
+    peeled: dict[str, str] = {}
+    for line in ls_remote.splitlines():
+        if not line.strip():
+            continue
+        match = LS_REMOTE_LINE.fullmatch(line.strip())
+        assert match, f"not a `git ls-remote --tags` line: {line[:80]!r}"
+        (peeled if match["peeled"] else objects)[match["tag"]] = match["object"]
+    assert objects, f"git ls-remote --tags {PGVECTOR_REPOSITORY} listed no tags"
+    return {**objects, **peeled}
+
+
+def release_key(tag: str) -> tuple[int, ...]:
+    """A vX.Y.Z tag as numbers, so v0.10.0 sorts after v0.9.0."""
+    return tuple(int(part) for part in tag.removeprefix("v").split("."))
+
+
+def pgvector_current(inputs: ImageInputs, ls_remote: str) -> str:
+    """A summary line if the pin is pgvector's newest vX.Y.Z release at its tag's commit, else an AssertionError.
+
+    `ls_remote` is `git ls-remote --tags` of pgvector's repository. Pre-releases (v0.5.0-rc1 and
+    the like) are not releases. Every problem is named: a newer release, and a pinned tag that is
+    gone or no longer peels to PGVECTOR_COMMIT (which the build would refuse).
+    """
+    tags = pgvector_tags(ls_remote)
+    pinned = inputs.pgvector_version
+    problems = []
+    if pinned not in tags:
+        problems.append(f"PGVECTOR_VERSION {pinned} is no longer a tag of {PGVECTOR_REPOSITORY}; the build cannot clone it.")
+    elif tags[pinned] != inputs.pgvector_commit:
+        problems.append(
+            f"pgvector's tag {pinned} is commit {tags[pinned]}, but PGVECTOR_COMMIT is {inputs.pgvector_commit}; "
+            "the build refuses that clone. Find out why the tag moved before pinning its new commit."
+        )
+    newer = sorted((tag for tag in tags if PGVECTOR_TAG.fullmatch(tag) and release_key(tag) > release_key(pinned)), key=release_key)
+    if newer:
+        newest = newer[-1]
+        between = f" (new since then: {', '.join(newer)})" if len(newer) > 1 else ""
+        problems.append(
+            f"pgvector {newest} is released at commit {tags[newest]}, but the Dockerfile pins {pinned}{between}. "
+            "Set PGVECTOR_VERSION and PGVECTOR_COMMIT to it, run `just image` and `just collation-proof`, and release it."
+        )
+    if problems:
+        raise AssertionError("\n".join(problems))
+    return f"ok: pgvector {pinned} ({inputs.pgvector_commit}) is the newest release and its tag's commit"
+
+
+def syntax_current(dockerfile: str, index: bytes) -> str:
+    """A summary line if the `# syntax=` digest is the index its tag points to now, else an AssertionError.
+
+    `index` is the tag's index as the registry serves it (`docker buildx imagetools inspect --raw
+    docker/dockerfile:1`); as in `current`, its sha256 is the digest the tag resolves to.
+    """
+    reference, pinned = syntax(dockerfile)
+    document = json.loads(index)
+    assert isinstance(document, dict) and document.get("mediaType") in INDEX_TYPES, f"{reference} is not a multi-platform index"
+    digest = hashlib.sha256(index).hexdigest()
+    if digest != pinned:
+        raise AssertionError(
+            f"{reference} now points to sha256:{digest}, but the Dockerfile's `# syntax=` line pins sha256:{pinned}. "
+            "Dependabot does not bump that line: pin the new digest there, and CI's image job builds with it."
+        )
+    return f"ok: {reference}@sha256:{pinned} is what {reference} points to"
+
+
+def check_ci(workflow: str) -> None:
+    """ci.yml runs `current`, `pgvector-current` and `syntax-current` on a schedule, so no stale pin goes unseen."""
+    assert re.search(r"^  schedule:[ \t]*\n    - cron:", workflow, re.MULTILINE), "ci.yml must run on a schedule"
+    assert re.search(
+        r'^      - run: docker buildx imagetools inspect --raw "\$\(python3 scripts/image_inputs\.py tag\)" \| python3 scripts/image_inputs\.py current[ \t]*$',
+        workflow,
+        re.MULTILINE,
+    ), "ci.yml must compare the pinned base with what its tag points to (image_inputs.py current)"
+    assert re.search(
+        rf"^      - run: git ls-remote --tags {re.escape(PGVECTOR_REPOSITORY)} \| python3 scripts/image_inputs\.py pgvector-current[ \t]*$",
+        workflow,
+        re.MULTILINE,
+    ), "ci.yml must compare the pgvector pin with pgvector's tags (image_inputs.py pgvector-current)"
+    assert re.search(
+        r'^      - run: docker buildx imagetools inspect --raw "\$\(python3 scripts/image_inputs\.py syntax-tag\)" \| python3 scripts/image_inputs\.py syntax-current[ \t]*$',
+        workflow,
+        re.MULTILINE,
+    ), "ci.yml must compare the `# syntax=` pin with what its tag points to (image_inputs.py syntax-current)"
 
 
 def postgres_version(version: str) -> str:
@@ -103,10 +529,10 @@ def postgres_version(version: str) -> str:
     return match["postgres"]
 
 
-def notices(inputs: ImageInputs) -> dict[str, object]:
+def notices(inputs: ImageInputs, license_expression: str) -> dict[str, object]:
     return {
         "image": "ghcr.io/groovemap-music/postgres",
-        "license": "MIT",
+        "license": license_expression,
         "components": [
             {
                 "name": "PostgreSQL (official Docker image)",
@@ -125,7 +551,12 @@ def notices(inputs: ImageInputs) -> dict[str, object]:
     }
 
 
-def sbom(inputs: ImageInputs, version: str) -> dict[str, object]:
+def cyclonedx_license(expression: str) -> dict[str, object]:
+    """A CycloneDX license choice: a single SPDX identifier as `license.id`, a compound one as `expression`."""
+    return {"license": {"id": expression}} if re.fullmatch(r"[A-Za-z0-9.+-]+", expression) else {"expression": expression}
+
+
+def sbom(inputs: ImageInputs, version: str, license_expression: str) -> dict[str, object]:
     """A CycloneDX 1.6 SBOM of the inputs this repository adds; BuildKit's SBOM covers the full image."""
     serial = hashlib.sha256(f"{version}:{inputs.base_digest}:{inputs.pgvector_commit}".encode()).hexdigest()
     return {
@@ -138,7 +569,7 @@ def sbom(inputs: ImageInputs, version: str) -> dict[str, object]:
                 "type": "container",
                 "name": "ghcr.io/groovemap-music/postgres",
                 "version": version,
-                "licenses": [{"license": {"id": "MIT"}}],
+                "licenses": [cyclonedx_license(license_expression)],
             }
         },
         "components": [
@@ -170,8 +601,8 @@ def release(version: str, root: Path = ROOT, dist: Path | None = None) -> list[P
     out.mkdir(parents=True, exist_ok=True)
     written = {
         "image-inputs.json": record,
-        "THIRD_PARTY_NOTICES.json": notices(inputs),
-        "sbom.json": sbom(inputs, version),
+        "THIRD_PARTY_NOTICES.json": notices(inputs, project_license(root)),
+        "sbom.json": sbom(inputs, version, project_license(root)),
     }
     paths = []
     for name, content in written.items():
@@ -181,19 +612,6 @@ def release(version: str, root: Path = ROOT, dist: Path | None = None) -> list[P
     sums = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in paths)
     (out / "SHA256SUMS").write_text(sums)
     return paths
-
-
-def baseline(root: Path = ROOT, ref: str = "origin/main") -> str:
-    """The base image a collation proof must start from: the one `ref` pins, else this Dockerfile's.
-
-    A base bump (Dependabot's digest update) is checked against the base already released, so
-    an index built under the previous base is read under the new image. A new major is checked
-    against the previous major's base, carried over with pg_upgrade. Without `ref` (a fresh
-    clone with no remote, or the first commit) the proof falls back to this Dockerfile's base.
-    """
-    git = subprocess.run(["git", "-C", str(root), "show", f"{ref}:Dockerfile"], capture_output=True, text=True, check=False)  # noqa: S603, S607
-    dockerfile = git.stdout if git.returncode == 0 else (root / "Dockerfile").read_text()
-    return parse(dockerfile, any_major=True).base_reference
 
 
 def release_version(root: Path = ROOT, ref_name: str | None = None) -> str:
@@ -208,7 +626,48 @@ def release_version(root: Path = ROOT, ref_name: str | None = None) -> str:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["check"]:
         inputs = check()
+        check_ci((ROOT / ".github/workflows/ci.yml").read_text())
         print(f"ok: {inputs.base_reference} + pgvector {inputs.pgvector_version} ({inputs.pgvector_commit})")
+        return 0
+    if argv[:1] == ["compare-base"] and len(argv) == 3:
+        base, image = (json.loads(Path(name).read_text())[0] for name in argv[1:])
+        print(compare_base(base, image))
+        return 0
+    if argv == ["sync-labels"]:
+        path = ROOT / "Dockerfile"
+        before = path.read_text()
+        after = sync_labels(before)
+        if after != before:
+            path.write_text(after)
+        inputs = check(ROOT)
+        state = "set" if after != before else "already matched"
+        print(f"ok: the base labels {state} the FROM line, {inputs.base_reference}")
+        return 0
+    if argv[:1] == ["image-labels"] and len(argv) == 2:
+        inputs = check()
+        print(check_image_labels(json.loads(Path(argv[1]).read_text())[0], inputs, project_license()))
+        return 0
+    if argv == ["control"]:
+        check()
+        print(control((ROOT / CONTROL_FILE).read_text()))
+        return 0
+    if argv == ["tag"]:
+        inputs = check()
+        print(f"{inputs.base_repository}:{inputs.base_tag}")
+        return 0
+    if argv == ["current"]:
+        print(current(check(), sys.stdin.buffer.read()))
+        return 0
+    if argv == ["pgvector-current"]:
+        print(pgvector_current(check(), sys.stdin.read()))
+        return 0
+    if argv == ["syntax-tag"]:
+        check()
+        print(syntax((ROOT / "Dockerfile").read_text())[0])
+        return 0
+    if argv == ["syntax-current"]:
+        check()
+        print(syntax_current((ROOT / "Dockerfile").read_text(), sys.stdin.buffer.read()))
         return 0
     if argv == ["release"]:
         for path in release(release_version(ROOT, ref_name=os.environ.get("GITHUB_REF_NAME"))):
@@ -217,13 +676,22 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["base"]:
         print(check().base_reference)
         return 0
-    if argv[:1] == ["baseline"] and len(argv) <= 2:
-        print(baseline(ref=argv[1]) if len(argv) == 2 else baseline())
+    if argv == ["released"]:
+        print(released((ROOT / RELEASED_FILE).read_text()))
         return 0
     if argv == ["postgres-version"]:
         print(postgres_version(release_version(ROOT)))
         return 0
-    print("usage: image_inputs.py check | base | baseline [<ref>] | postgres-version | release", file=sys.stderr)
+    if argv == ["pgvector-version"]:
+        print(check().pgvector_version.removeprefix("v"))
+        return 0
+    print(
+        "usage: image_inputs.py check | base | control | tag | current < index.json | pgvector-current < ls-remote.txt"
+        " | syntax-tag | syntax-current < index.json | released | compare-base <base.json> <image.json>"
+        " | image-labels <image.json> | sync-labels | postgres-version"
+        " | pgvector-version | release",
+        file=sys.stderr,
+    )
     return 2
 
 

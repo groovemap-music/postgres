@@ -1,0 +1,119 @@
+"""Run the published image on every platform a release ships, and hold release.yml to doing it.
+
+automation's reusable release workflow builds each platform on its native runner and publishes one
+multi-platform index, but it never starts the image it pushed. The published bits are a fresh
+compile at tag time, not the image CI smoke-tested, and CI only runs on amd64. So release.yml's
+`smoke` job runs, on each platform's native runner, scripts/smoke-image.sh against the exact
+platform image the tag's index points to, and a failure fails the release.
+
+`platform-digest` reads the published index (`docker buildx imagetools inspect --raw`) on stdin and
+prints the manifest digest of one platform's image. `check` refuses a release.yml that publishes a
+platform its smoke job does not run natively, that smoke-tests anything but the published digest,
+or that rebuilds the image instead of running the one it published.
+
+Standard library only: the smoke job runs it with the runner's own python3.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = Path(".github/workflows/release.yml")
+
+# The GitHub-hosted runner that runs each platform natively, never under emulation.
+NATIVE_RUNNERS = {"linux/amd64": "ubuntu-24.04", "linux/arm64": "ubuntu-24.04-arm"}
+INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
+ATTESTATION = "attestation-manifest"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+JOB = re.compile(r"^  (?P<name>[A-Za-z0-9_-]+):[ \t]*\n(?P<body>(?:(?:    .*|[ \t]*)\n)*)", re.MULTILINE)
+
+
+def platform_digest(index: object, platform: str) -> str:
+    """The manifest digest of `platform`'s image in a published multi-platform index.
+
+    The index must be a multi-platform index listing each platform once, with BuildKit's
+    provenance attestation for the one asked for, as the reusable release workflow publishes it.
+    """
+    assert isinstance(index, dict) and index.get("mediaType") in INDEX_TYPES, "the published tag is not a multi-platform index"
+    manifests = [entry for entry in index.get("manifests", []) if isinstance(entry, dict)]
+    images: dict[str, list[str]] = {}
+    for entry in manifests:
+        if entry.get("annotations", {}).get("vnd.docker.reference.type") == ATTESTATION:
+            continue
+        found = entry.get("platform", {})
+        images.setdefault(f"{found.get('os')}/{found.get('architecture')}", []).append(str(entry.get("digest", "")))
+    digests = images.get(platform, [])
+    assert digests, f"the published index has no {platform} image; it lists {', '.join(sorted(images)) or 'nothing'}"
+    assert len(digests) == 1, f"the published index lists {platform} {len(digests)} times"
+    digest = digests[0]
+    assert DIGEST.fullmatch(digest), f"the published {platform} image digest is not an immutable sha256 digest: {digest!r}"
+    attested = [
+        entry
+        for entry in manifests
+        if entry.get("annotations", {}).get("vnd.docker.reference.type") == ATTESTATION
+        and entry.get("annotations", {}).get("vnd.docker.reference.digest") == digest
+    ]
+    assert len(attested) == 1, f"the published {platform} image has no BuildKit provenance attestation"
+    return digest
+
+
+def jobs(workflow: str) -> dict[str, str]:
+    """Each top-level job of a workflow, by name, as the text of its body."""
+    start = re.search(r"^jobs:[ \t]*\n", workflow, re.MULTILINE)
+    assert start, "release.yml has no jobs"
+    return {match["name"]: match["body"] for match in JOB.finditer(workflow, start.end())}
+
+
+def check_workflow(workflow: str) -> list[str]:
+    """The platforms release.yml publishes and smoke-tests natively, or an AssertionError naming the gap."""
+    found = jobs(workflow)
+    assert "publish" in found, "release.yml must publish through a job named publish"
+    platforms_line = re.search(r"^      platforms:[ \t]*(?P<value>\S+)[ \t]*$", found["publish"], re.MULTILINE)
+    platforms = platforms_line["value"].split(",") if platforms_line else ["linux/amd64"]
+    for platform in platforms:
+        assert platform in NATIVE_RUNNERS, f"release.yml publishes {platform}, which has no native runner to smoke-test it on"
+    smoke = [body for body in found.values() if re.search(r"^    needs:[ \t]*\[?[ \t]*publish[ \t]*\]?[ \t]*$", body, re.MULTILINE)]
+    assert len(smoke) == 1, f"release.yml must have one job with `needs: publish` that runs each published platform image; found {len(smoke)}"
+    body = smoke[0]
+    assert re.search(r"^    runs-on:[ \t]*\$\{\{ matrix\.runner \}\}[ \t]*$", body, re.MULTILINE), "the smoke job must run on its matrix runner"
+    entries = re.findall(r"^          - platform:[ \t]*(\S+)[ \t]*\n            runner:[ \t]*(\S+)[ \t]*$", body, re.MULTILINE)
+    runners = dict(entries)
+    assert len(runners) == len(entries), "the smoke matrix lists a platform more than once"
+    for platform in platforms:
+        assert platform in runners, f"the smoke matrix does not run the published {platform} image"
+        assert runners[platform] == NATIVE_RUNNERS[platform], (
+            f"the smoke matrix must run {platform} on its native runner {NATIVE_RUNNERS[platform]}, not {runners[platform]}"
+        )
+    assert sorted(runners) == sorted(platforms), (
+        f"the smoke matrix runs {', '.join(sorted(runners))} but the release publishes {', '.join(platforms)}"
+    )
+    assert "python3 scripts/release_smoke.py platform-digest" in body, "the smoke job must resolve the published tag to each platform's image digest"
+    assert re.search(r"^          IMAGE:[ \t]*\$\{\{ steps\.[A-Za-z0-9_-]+\.outputs\.reference \}\}[ \t]*$", body, re.MULTILINE), (
+        "the smoke job must run the published platform image by digest (IMAGE: ${{ steps.<id>.outputs.reference }})"
+    )
+    assert re.search(r'^          SKIP_BUILD:[ \t]*"1"[ \t]*$', body, re.MULTILINE), (
+        'the smoke job must run the published image, not rebuild it (SKIP_BUILD: "1")'
+    )
+    assert re.search(r"^        run:[ \t]*bash scripts/smoke-image\.sh[ \t]*$", body, re.MULTILINE), "the smoke job must run scripts/smoke-image.sh"
+    return platforms
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["check"]:
+        platforms = check_workflow((ROOT / WORKFLOW).read_text())
+        print(f"ok: {WORKFLOW} smoke-tests the published {', '.join(platforms)} images on native runners")
+        return 0
+    if len(argv) == 2 and argv[0] == "platform-digest":
+        print(platform_digest(json.loads(sys.stdin.read()), argv[1]))
+        return 0
+    print("usage: release_smoke.py check | platform-digest <os/architecture> < index.json", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
