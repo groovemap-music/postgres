@@ -28,8 +28,23 @@ test:
 
 coverage: test
 
+# The automation pin job runs scripts/automation_pin.py on the ubuntu-24.04 runner's python3, which is
+# 3.12 (runner-images Ubuntu2404-Readme: "Python 3.12.3"). Run the verifier and its tests on 3.12; the
+# project's 3.14 requirement does not apply to this stdlib-only script. The test dependencies come from
+# the committed uv.lock, hash-checked, never resolved fresh from an index.
+pin-floor:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    uv run --no-project --python 3.12 python -I -B scripts/automation_pin.py check
+    floor="$(git rev-parse --git-common-dir)/pin-floor"
+    mkdir -p "$floor"
+    uv export --frozen --only-group dev --no-emit-project > "$floor/requirements.txt"
+    uv venv --quiet --clear --python 3.12 "$floor/venv"
+    uv pip install --quiet --python "$floor/venv/bin/python" --require-hashes -r "$floor/requirements.txt"
+    "$floor/venv/bin/python" -I -B -m pytest tests/test_automation_pin.py
+
 # Offline and credential-free: formatting, lint, the Dockerfile pin policy, types, tests and publication hygiene.
-check: format-check lint typecheck test (hygiene "--base" "origin/release/18")
+check: format-check lint typecheck test pin-floor (hygiene "--base" "origin/release/18")
 
 # CI's required publication-hygiene step, at the revision this repository pins reusable-ci.yml to.
 hygiene *args:
