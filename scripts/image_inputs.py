@@ -23,7 +23,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import tomllib
 from dataclasses import asdict, dataclass
@@ -41,8 +40,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE_REPOSITORY = "postgres"
 POSTGRES_MAJOR = "19"
 BASE_TAG = re.compile(rf"{POSTGRES_MAJOR}(?:\.\d+)?-alpine(?:3\.\d+)?")
-# A released base of any major: what a collation proof starts from when the major moves.
-ANY_BASE_TAG = re.compile(r"\d+(?:\.\d+)?-alpine(?:3\.\d+)?")
 FROM_LINE = re.compile(r"^FROM\s+(?P<repository>[^\s:@]+):(?P<tag>[^\s@]+)@sha256:(?P<digest>[0-9a-f]{64})\s*$", re.MULTILINE)
 ARG_LINE = re.compile(r"^ARG\s+(?P<name>[A-Z_]+)=(?P<value>\S+)\s*$", re.MULTILINE)
 PGVECTOR_TAG = re.compile(r"v\d+\.\d+\.\d+")
@@ -91,21 +88,15 @@ class ImageInputs:
         return {BASE_NAME: f"{BASE_REGISTRY}/{self.base_repository}:{self.base_tag}", BASE_DIGEST: f"sha256:{self.base_digest}"}
 
 
-def parse(dockerfile: str, *, any_major: bool = False) -> ImageInputs:
-    """The pinned inputs, or an AssertionError naming the first missing or loosened pin.
-
-    any_major accepts an Alpine base of another PostgreSQL major: a released Dockerfile read as a
-    collation-proof baseline, never the Dockerfile being checked.
-    """
+def parse(dockerfile: str) -> ImageInputs:
+    """The pinned inputs, or an AssertionError naming the first missing or loosened pin."""
     froms = list(FROM_LINE.finditer(dockerfile))
     stages = re.findall(r"^FROM\s", dockerfile, re.MULTILINE)
     assert len(stages) == 1, f"the image is one stage FROM the official base; found {len(stages)} FROM lines"
     assert froms, "FROM must pin repository:tag@sha256:<digest>"
     base = froms[0]
     assert base["repository"] == BASE_REPOSITORY, f"the base must be the official {BASE_REPOSITORY} image, not {base['repository']}"
-    assert (ANY_BASE_TAG if any_major else BASE_TAG).fullmatch(base["tag"]), (
-        f"the base tag must be PostgreSQL {POSTGRES_MAJOR} on Alpine (musl), not {base['tag']}"
-    )
+    assert BASE_TAG.fullmatch(base["tag"]), f"the base tag must be PostgreSQL {POSTGRES_MAJOR} on Alpine (musl), not {base['tag']}"
     args = {match["name"]: match["value"] for match in ARG_LINE.finditer(dockerfile)}
     version = args.get("PGVECTOR_VERSION", "")
     commit = args.get("PGVECTOR_COMMIT", "")
@@ -339,6 +330,26 @@ def control(dockerfile: str) -> str:
     return f"{match['repository']}:{match['tag']}@sha256:{match['digest']}"
 
 
+RELEASED_FILE = "baseline/Dockerfile"
+RELEASED_REPOSITORY = "ghcr.io/groovemap-music/postgres"
+RELEASED_TAG = re.compile(r"v\d+\.\d+\.\d+")
+
+
+def released(dockerfile: str) -> str:
+    """The last released GrooveMap image, `ghcr.io/groovemap-music/postgres:v<x.y.z>@sha256:<index digest>`, or an AssertionError.
+
+    The collation proof starts from it, so the data it reads was written by a published image: pgvector
+    included, which the official base does not ship. A floating tag would test whatever it points to today.
+    """
+    froms = re.findall(r"^FROM\s.*$", dockerfile, re.MULTILINE)
+    assert len(froms) == 1, f"{RELEASED_FILE} is one FROM line; found {len(froms)}"
+    match = FROM_LINE.fullmatch(froms[0])
+    assert match, f"{RELEASED_FILE} must pin its FROM as repository:tag@sha256:<digest>"
+    assert match["repository"] == RELEASED_REPOSITORY, f"the baseline must be {RELEASED_REPOSITORY}, not {match['repository']}"
+    assert RELEASED_TAG.fullmatch(match["tag"]), f"the baseline tag must be a release (v<major>.<minor>.<revision>), not {match['tag']}"
+    return f"{match['repository']}:{match['tag']}@sha256:{match['digest']}"
+
+
 def unpinned_images(text: str, name: str) -> list[str]:
     """Image references in a script, justfile or workflow that carry no @sha256 digest and are not allowlisted."""
     found = []
@@ -377,6 +388,7 @@ def check(root: Path = ROOT, dockerfile: str | None = None) -> ImageInputs:
     check_notice((root / "NOTICE").read_text(), inputs)
     check_labels(dockerfile, inputs, project_license(root))
     control((root / CONTROL_FILE).read_text())
+    released((root / RELEASED_FILE).read_text())
     check_image_pins(root)
     return inputs
 
@@ -602,19 +614,6 @@ def release(version: str, root: Path = ROOT, dist: Path | None = None) -> list[P
     return paths
 
 
-def baseline(root: Path = ROOT, ref: str = "origin/main") -> str:
-    """The base image a collation proof must start from: the one `ref` pins, else this Dockerfile's.
-
-    A base bump (Dependabot's digest update) is checked against the base already released, so
-    an index built under the previous base is read under the new image. A new major is checked
-    against the previous major's base, carried over with pg_upgrade. Without `ref` (a fresh
-    clone with no remote, or the first commit) the proof falls back to this Dockerfile's base.
-    """
-    git = subprocess.run(["git", "-C", str(root), "show", f"{ref}:Dockerfile"], capture_output=True, text=True, check=False)  # noqa: S603, S607
-    dockerfile = git.stdout if git.returncode == 0 else (root / "Dockerfile").read_text()
-    return parse(dockerfile, any_major=True).base_reference
-
-
 def release_version(root: Path = ROOT, ref_name: str | None = None) -> str:
     """The release version: pyproject's, which a pushed tag (GITHUB_REF_NAME) must equal."""
     version = "v" + tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
@@ -677,8 +676,8 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["base"]:
         print(check().base_reference)
         return 0
-    if argv[:1] == ["baseline"] and len(argv) <= 2:
-        print(baseline(ref=argv[1]) if len(argv) == 2 else baseline())
+    if argv == ["released"]:
+        print(released((ROOT / RELEASED_FILE).read_text()))
         return 0
     if argv == ["postgres-version"]:
         print(postgres_version(release_version(ROOT)))
@@ -688,7 +687,7 @@ def main(argv: list[str]) -> int:
         return 0
     print(
         "usage: image_inputs.py check | base | control | tag | current < index.json | pgvector-current < ls-remote.txt"
-        " | syntax-tag | syntax-current < index.json | baseline [<ref>] | compare-base <base.json> <image.json>"
+        " | syntax-tag | syntax-current < index.json | released | compare-base <base.json> <image.json>"
         " | image-labels <image.json> | sync-labels | postgres-version"
         " | pgvector-version | release",
         file=sys.stderr,

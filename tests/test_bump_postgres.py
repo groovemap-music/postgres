@@ -27,7 +27,8 @@ def _scratch(tmp_path: Path, version: str = "19.0.2") -> Path:
     root = tmp_path / "repo"
     (root / ".github/workflows").mkdir(parents=True)
     (root / "control").mkdir()
-    for name in ("Dockerfile", "NOTICE", "CHANGELOG.md", "Justfile", "control/Dockerfile", ".github/workflows/release.yml"):
+    (root / "baseline").mkdir()
+    for name in ("Dockerfile", "NOTICE", "CHANGELOG.md", "Justfile", "control/Dockerfile", "baseline/Dockerfile", ".github/workflows/release.yml"):
         shutil.copy(ROOT / name, root / name)
     current = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     for name in ("pyproject.toml", "uv.lock", "README.md"):

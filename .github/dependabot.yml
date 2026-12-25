@@ -54,6 +54,22 @@ updates:
     groups:
       docker-control:
         patterns: ["*"]
+  # The baseline of the collation proof (baseline/Dockerfile): the last released GrooveMap image, by
+  # tag and index digest. Dependabot moves it to the newest published v19.x.y once that release exists.
+  # Only main has it; release/18 starts its proof from the base it pins until a backport adds one.
+  - package-ecosystem: docker
+    directory: /baseline
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [dependencies, docker]
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: ghcr.io/groovemap-music/postgres
+        update-types: ["version-update:semver-major"]
+    groups:
+      docker-baseline:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

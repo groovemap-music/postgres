@@ -238,11 +238,16 @@ is used and returns the same nearest rows as an exact sequential scan, and that
 `ALTER ROLE ... PASSWORD` out of it. It also checks that text is ordered by musl's rules, that
 pgvector's license is in the image, and that no compiler or git is left behind.
 
-`just collation-proof` initialises a data directory and builds text indexes under the base main
-pins, then opens that same directory with the new image. When the new image is a newer major, it
-first carries the directory over with `pg_upgrade` (copy mode, on Alpine, with the old image's
-binaries); with `BASELINE_IMAGE` set to a released image of this repository it also carries pgvector
-rows and an HNSW index and checks they answer identically. It compares sort order, `lower()` order and index
+`just collation-proof` initialises a data directory and builds text indexes under the last released
+GrooveMap image (`baseline/Dockerfile`, a tag and index digest that Dependabot moves once a release
+is published; `BASELINE_IMAGE` overrides it), then opens that same directory with the new image. When
+the new image is a newer major, it first carries the directory over with `pg_upgrade` (copy mode, on
+Alpine, with the old image's binaries). Whenever the baseline ships pgvector (a released image does),
+on any major move or none, it also seeds vector rows and an HNSW index under it; under the new image
+it checks the index is used, runs `ALTER EXTENSION vector UPDATE`, checks pgvector reached the version
+the image ships, and that the nearest-neighbour query returns the same rows. A pgvector bump is
+therefore read against an index the previous release built. pgvector's upgrade notes (0.8.7 to 1.0)
+ask for no `REINDEX`; the proof would show the old index failing if a release required one. It compares sort order, `lower()` order and index
 order over 50,000 mixed-script strings, and runs `amcheck` (`bt_index_parent_check` with
 `heapallindexed`). As a control it loads the same rows into Debian's glibc `postgres` of the new major (pinned by digest in `control/Dockerfile`, which Dependabot bumps on `main`; `release/18` still floats its control until a backport adds that file), whose order
 must differ; that shows the probe can detect a collation change.
