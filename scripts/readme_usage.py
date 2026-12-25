@@ -36,7 +36,9 @@ SETTINGS = ("shared_preload_libraries=pg_stat_statements", "pg_stat_statements.t
 RELEASE_TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 IMAGE_TAG = re.compile(re.escape(IMAGE) + r":(?P<tag>[A-Za-z0-9_.-]+)")
 FENCE = re.compile(r"^```(?P<lang>[a-z]*)[ \t]*\n(?P<body>.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
-SIGNER = re.compile(r"^[ \t]*uses:[ \t]*(?P<workflow>[\w.-]+/[\w.-]+/\.github/workflows/reusable-release\.yml)@[0-9a-f]{40}[ \t]*$", re.MULTILINE)
+SIGNER = re.compile(
+    r"^[ \t]*uses:[ \t]*(?P<workflow>[\w.-]+/[\w.-]+/\.github/workflows/reusable-release\.yml)@[0-9a-f]{40}[ \t]*(?:#.*)?$", re.MULTILINE
+)
 
 
 def release_version(text: str) -> tuple[int, int, int]:

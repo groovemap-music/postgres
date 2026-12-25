@@ -21,6 +21,7 @@ lint:
     uv run python scripts/release_smoke.py check
     uv run python scripts/readme_usage.py check
     uv run python scripts/changelog_check.py check
+    python3 -I -B scripts/automation_pin.py check
 
 typecheck:
     uv run mypy
@@ -30,23 +31,39 @@ test:
 
 coverage: test
 
+# The automation pin job runs scripts/automation_pin.py on the ubuntu-24.04 runner's python3, which is
+# 3.12 (runner-images Ubuntu2404-Readme: "Python 3.12.3"). Run the verifier and its tests on 3.12; the
+# project's 3.14 requirement does not apply to this stdlib-only script. The test dependencies come from
+# the committed uv.lock, hash-checked, never resolved fresh from an index.
+pin-floor:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    uv run --no-project --python 3.12 python -I -B scripts/automation_pin.py check
+    floor="$(git rev-parse --git-common-dir)/pin-floor"
+    mkdir -p "$floor"
+    uv export --frozen --only-group dev --no-emit-project > "$floor/requirements.txt"
+    uv venv --quiet --clear --python 3.12 "$floor/venv"
+    uv pip install --quiet --python "$floor/venv/bin/python" --require-hashes -r "$floor/requirements.txt"
+    "$floor/venv/bin/python" -I -B -m pytest tests/test_automation_pin.py
+
 # Offline and credential-free: formatting, lint, the Dockerfile pin policy, types, tests and publication hygiene.
-check: format-check lint typecheck test (hygiene "--base" "origin/main")
+check: format-check lint typecheck test pin-floor (hygiene "--base" "origin/main")
 
 # CI's required publication-hygiene step, at the revision this repository pins reusable-ci.yml to.
 hygiene *args:
     #!/usr/bin/env bash
     set -euo pipefail
     set -- {{args}}
-    pin="$(cat .github/workflows/*.yml | sed -nE 's#^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*groovemap-music/automation/\.github/workflows/reusable-ci\.yml@([^[:space:]]+).*#\2#p' | sort -u)"
-    if [[ ! "$pin" =~ ^[0-9a-f]{40}$ ]]; then
-      echo "ERROR .github/workflows/*.yml must pin reusable-ci.yml to exactly one full commit SHA" >&2
-      exit 2
-    fi
+    # Offline: every pin must be well-formed and reusable-ci.yml pinned to exactly one commit.
+    pin="$(python3 -I -B scripts/automation_pin.py check --workflow reusable-ci.yml)"
     cache="$(git rev-parse --git-common-dir)/publication-hygiene"
     script="$cache/$pin.py"
     if [[ "${1:-}" == --fetch ]]; then
       if [[ ! -s "$script" ]]; then
+        # Before any automation code is fetched: the pin's '# vX.Y.Z' tag must peel to that commit in
+        # automation's own refs (network). The commit fetched below is the one verified here.
+        pin="$(python3 -I -B scripts/automation_pin.py verify --workflow reusable-ci.yml)"
+        script="$cache/$pin.py"
         mkdir -p "$cache"
         work="$(mktemp -d "$cache/fetch.XXXXXX")"
         trap 'rm -rf "$work"' EXIT

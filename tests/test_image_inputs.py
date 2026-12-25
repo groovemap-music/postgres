@@ -376,7 +376,9 @@ def test_a_from_only_digest_bump_fails_naming_the_label_value() -> None:
     # Dependabot rewrites the FROM line and nothing else.
     bumped = DOCKERFILE.replace(f"FROM postgres:19-alpine@sha256:{INPUTS.base_digest}", "FROM postgres:19-alpine@sha256:" + "f" * 64)
     assert bumped != DOCKERFILE
-    with pytest.raises(AssertionError, match=r"base\.digest is 'sha256:13bce.*run `just sync-base-labels` to set it to 'sha256:f{64}'"):
+    with pytest.raises(
+        AssertionError, match=rf"base\.digest is 'sha256:{INPUTS.base_digest}'.*run `just sync-base-labels` to set it to 'sha256:f{{64}}'"
+    ):
         image_inputs.check_labels(bumped, image_inputs.parse(bumped), "MIT")
 
 
