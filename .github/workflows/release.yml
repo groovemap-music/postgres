@@ -3,15 +3,27 @@ name: Publish image
 on:
   push:
     tags: ["v*"]
+  # Smoke-tests an already published tag by hand, from main: it builds, publishes, attests and
+  # moves nothing (the publish job is skipped and the test job is read-only).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag to smoke-test, e.g. v19.0.3"
+        required: true
+        type: string
 
 permissions:
   contents: read
-  packages: write
-  id-token: write
-  attestations: write
 
 jobs:
   publish:
+    # Only a pushed tag publishes; a by-hand run only tests what is already published.
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     uses: groovemap-music/automation/.github/workflows/reusable-release.yml@8e00573c94eac5e4f9a5cad6b989b51f6572fde5 # v0.1.0
     with:
       repository-name: postgres
@@ -31,6 +43,7 @@ jobs:
   smoke:
     name: Smoke-test published ${{ matrix.platform }} image
     needs: publish
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
@@ -45,9 +58,38 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     steps:
-      - name: Check out tagged source
+      # The tag is validated before anything uses it, and reaches every later step only through an
+      # environment variable, never interpolated into a shell command.
+      - name: Validate the release tag
+        id: tag
+        shell: bash
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSHED_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "${EVENT_NAME}" == workflow_dispatch ]]; then tag="${DISPATCH_TAG}"; else tag="${PUSHED_TAG}"; fi
+          if [[ ! "${tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::the release tag must look like v19.0.3, not '${tag}'"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+      # This checkout supplies the workflow's own helper (release_smoke.py), as it stands on the
+      # ref that runs the workflow: the pushed tag, or main for a by-hand run.
+      - name: Check out the workflow's source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      # The tag's own scripts, Dockerfile and pyproject know the base and pgvector that tag was
+      # built on and what its image must contain, so the smoke test runs from this copy: main's
+      # Dockerfile may name a later base and would fail an older release for the wrong reason.
+      - name: Check out the tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: tagged
           persist-credentials: false
 
       - name: Verify native runner
@@ -82,15 +124,28 @@ jobs:
         shell: bash
         env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/postgres
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.tag.outputs.tag }}
           PLATFORM: ${{ matrix.platform }}
         run: |
           index="$(docker buildx imagetools inspect --raw "${IMAGE}:${TAG}")"
           digest="$(printf '%s' "${index}" | python3 scripts/release_smoke.py platform-digest "${PLATFORM}")"
           echo "reference=${IMAGE}@${digest}" >> "${GITHUB_OUTPUT}"
 
+      # docker run used to download the image as a side effect; smoke-image.sh now refuses an image
+      # that is not present, so the exact digest about to be tested is downloaded here.
+      - name: Download the published image
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+        run: |
+          if ! docker pull --quiet "${IMAGE}" >/dev/null; then
+            echo "::error::could not download the published image ${IMAGE}; it was not tested"
+            exit 1
+          fi
+
       - name: Smoke-test the published image
         shell: bash
+        working-directory: tagged
         env:
           IMAGE: ${{ steps.image.outputs.reference }}
           SKIP_BUILD: "1"

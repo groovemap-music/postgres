@@ -94,6 +94,14 @@ def test_the_repository_release_smoke_tests_every_published_platform() -> None:
     assert release_smoke.check_workflow(WORKFLOW) == ["linux/amd64", "linux/arm64"]
 
 
+def test_a_smoke_job_that_downloads_after_it_runs_is_refused() -> None:
+    # The fault of v19.0.3: the image was never downloaded before smoke-image.sh looked for it.
+    pull = WORKFLOW[WORKFLOW.index("      # docker run used to download") : WORKFLOW.index("      - name: Smoke-test the published image")]
+    reordered = WORKFLOW.replace(pull, "") + "\n" + pull
+    with pytest.raises(AssertionError, match="before it runs the smoke script"):
+        release_smoke.check_workflow(reordered)
+
+
 def _without_smoke_job(workflow: str) -> str:
     head, smoke = workflow.split("\n  smoke:\n", 1)
     assert "needs: publish" in smoke
@@ -103,7 +111,7 @@ def _without_smoke_job(workflow: str) -> str:
 def test_the_release_before_the_smoke_job_is_refused() -> None:
     # The release as it was: publish only, so nothing ever started the published images.
     old = _without_smoke_job(WORKFLOW)
-    assert "smoke" not in old
+    assert "\n  smoke:\n" not in old
     assert "platforms: linux/amd64,linux/arm64" in old
     with pytest.raises(AssertionError, match="one job with `needs: publish`"):
         release_smoke.check_workflow(old)
@@ -129,6 +137,14 @@ def test_the_release_before_the_smoke_job_is_refused() -> None:
         ("IMAGE: ${{ steps.image.outputs.reference }}", "IMAGE: ghcr.io/groovemap-music/postgres:${{ github.ref_name }}", "by digest"),
         ('SKIP_BUILD: "1"', 'SKIP_BUILD: "0"', "not rebuild it"),
         ("run: bash scripts/smoke-image.sh", "run: echo skipped", "must run scripts/smoke-image.sh"),
+        ('docker pull --quiet "${IMAGE}"', "true", "must download the published image by digest"),
+        ("            exit 1\n          fi\n\n      - name: Smoke-test", "          fi\n\n      - name: Smoke-test", "and fail the job if it cannot"),
+        ("      packages: read\n", "      packages: write\n", "only contents: read and packages: read"),
+        ("    if: github.event_name == 'push'\n", "", "publish job must run only for a pushed tag"),
+        ("  contents: read\n\njobs:", "  contents: read\n  packages: write\n\njobs:", "workflow-level permissions must stay read-only"),
+        ("        working-directory: tagged\n", "", "from the tagged source"),
+        ("=~ ^v[0-9]+[.][0-9]+[.][0-9]+$", "=~ ^v", "validate its tag input"),
+        ('echo "tag=${tag}" >> "${GITHUB_OUTPUT}"', 'echo "tag=${{ inputs.tag }}" >> "${GITHUB_OUTPUT}"', "may interpolate an expression"),
     ],
 )
 def test_a_weakened_release_smoke_is_refused(old: str, new: str, message: str) -> None:
