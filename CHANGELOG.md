@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v19.0.3
+
+- Operators: this release ships a new base build. `postgres:19-alpine` is pinned to digest `6b82e2d3`
+  (PostgreSQL 19.0, the same PostgreSQL release as v19.0.2, which used `cac45fb4`), and the image's
+  `org.opencontainers.image.base.digest` label names it. PostgreSQL's version does not change, so no
+  `pg_upgrade` or data migration is needed. The image's `org.opencontainers.image.licenses` label is
+  now `MIT`; v19.0.2 said `MIT AND PostgreSQL`. Pin the v19.0.3 index digest, not the tag.
+
 ### Added
 
 - The collation proof now tests a pgvector bump against existing vector data. Its baseline is the
@@ -60,14 +68,12 @@
 
 ### Changed
 
-- Base bumped to postgres:19-alpine@sha256:13bce259ad07db8cc889c7b393bcaef807dd1a3d0d858dfcbbd22d42ac12f357
-  (PostgreSQL 19.0 on Alpine 3.25, built 2026-12-16), from cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
-  (Alpine 3.24, 2026-11-20), which v19.0.0 to v19.0.2 ship. Upstream had rebuilt the tag twice since: on
-  2026-12-08 (Alpine 3.25) and on 2026-12-16 (docker-library/postgres 5f4fd26: the entrypoint's
-  temporary init server no longer archives WAL). pgvector v0.8.7 unchanged, now built with clang-22,
-  the base's JIT toolchain on Alpine 3.25.
-- The reusable CI and release workflows move to automation 233a6a1, which also labels the release
-  index.
+- Base bumped to postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+  (PostgreSQL 19.0), from cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f (Alpine 3.24,
+  2026-11-20), which v19.0.0 to v19.0.2 ship. pgvector v0.8.7 unchanged, now built with clang-22 and
+  llvm-22, the base's own JIT toolchain, as the Dockerfile's pgvector build names them.
+- The reusable CI and release workflows move from automation 9c0473a (CI) and d55ef78 (release) to
+  automation v0.1.0 (8e00573c), the same commit for both.
 - The collation proof's glibc control image is pinned by digest in `control/Dockerfile`, and
   Dependabot bumps it on `main` with the base. Before, it was the mutable tag `postgres:<major>`.
   `CONTROL_IMAGE` still overrides it. `release/18` floats its control until a backport adds the file.

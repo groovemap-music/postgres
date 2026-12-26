@@ -6,7 +6,9 @@
   `origin/`); a tag that shipped from a release line is as much a release as one from `main`;
 - leaves `## Unreleased` empty while HEAD has commits after its newest reachable release tag that
   change a shipped file (everything but CHANGELOG.md, tests/ and uv.lock), so a change cannot reach
-  the next release without a user-facing line;
+  the next release without a user-facing line. A `## vX.Y.Z` section with notes, for a version newer
+  than every release tag, is that line too: it is the release commit's own entry, written before its
+  tag exists (the tag is made after CI passes on the commit);
 - names a release as unreleased or superseded ("the unreleased 18.7.0 base bump") when that tag exists;
 - uses a sub-heading other than `### Added`, `### Changed` or `### Fixed` (v19.0.1 and v19.0.2 once used
   `### Release notes`; an entry is `## vX.Y.Z` followed by its bullets, optionally grouped).
@@ -31,6 +33,11 @@ HEADING = re.compile(r"^(?P<hashes>#{2,6})[ \t]+(?P<title>.*?)[ \t]*$", re.MULTI
 STALE = re.compile(r"\bunreleased\s+(\d+\.\d+\.\d+)\b", re.IGNORECASE)
 GROUPS = ("Added", "Changed", "Fixed")
 NOT_SHIPPED = ("CHANGELOG.md", "tests/", "uv.lock")
+
+
+def version(tag: str) -> tuple[int, ...]:
+    """A vX.Y.Z tag as numbers, so that v19.0.10 sorts after v19.0.9."""
+    return tuple(int(part) for part in tag[1:].split("."))
 
 
 def sections(changelog: str) -> dict[str, str]:
@@ -64,7 +71,9 @@ def check(changelog: str, tags: list[str], shipped_since_tag: list[str]) -> None
     for match in STALE.finditer(changelog):
         assert f"v{match[1]}" not in tags, f"CHANGELOG.md calls {match[1]} unreleased, but the tag v{match[1]} exists; say which line it shipped from"
     shipped = [path for path in shipped_since_tag if not path.startswith(NOT_SHIPPED)]
-    assert found.get("Unreleased") or not shipped, (
+    newest = max((version(tag) for tag in tags), default=(0, 0, 0))
+    prepared = [title for title, body in found.items() if RELEASE_TAG.fullmatch(title) and version(title) > newest and body]
+    assert found.get("Unreleased") or prepared or not shipped, (
         f"CHANGELOG.md's `## Unreleased` is empty, but {len(shipped)} shipped file(s) changed since the last release tag, e.g. {shipped[0] if shipped else ''}"
     )
 

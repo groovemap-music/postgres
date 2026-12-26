@@ -45,6 +45,17 @@ def test_an_empty_unreleased_is_fine_while_only_unshipped_files_changed(path: st
     changelog_check.check(GOOD.replace("- A change.\n", ""), TAGS, [path])
 
 
+def test_a_prepared_release_with_notes_stands_in_for_unreleased_before_its_tag() -> None:
+    prepared = GOOD.replace("- A change.\n", "").replace("## v19.0.1", "## v19.0.2\n\n- A change.\n\n## v19.0.1")
+    changelog_check.check(prepared, TAGS, ["README.md"])
+
+
+def test_a_prepared_release_without_notes_does_not_stand_in_for_unreleased() -> None:
+    empty = GOOD.replace("- A change.\n", "").replace("## v19.0.1", "## v19.0.2\n\n## v19.0.1")
+    with pytest.raises(AssertionError, match="Unreleased` is empty"):
+        changelog_check.check(empty, TAGS, ["README.md"])
+
+
 def test_a_release_called_unreleased_fails_once_its_tag_exists() -> None:
     stale = GOOD + "\nThe unreleased 18.7.0 base bump is superseded.\n"
     with pytest.raises(AssertionError, match=re.escape("calls 18.7.0 unreleased")):
