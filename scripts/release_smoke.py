@@ -100,6 +100,35 @@ def check_workflow(workflow: str) -> list[str]:
         'the smoke job must run the published image, not rebuild it (SKIP_BUILD: "1")'
     )
     assert re.search(r"^        run:[ \t]*bash scripts/smoke-image\.sh[ \t]*$", body, re.MULTILINE), "the smoke job must run scripts/smoke-image.sh"
+    # smoke-image.sh refuses an image that is not present locally, so the job must download the exact
+    # digest it is about to test, in a step before the smoke step, and fail if that download fails.
+    pull = re.search(
+        r"^          IMAGE:[ \t]*\$\{\{ steps\.[A-Za-z0-9_-]+\.outputs\.reference \}\}[ \t]*\n        run: \|\n(?P<script>(?:          .*\n)+)",
+        body,
+        re.MULTILINE,
+    )
+    assert pull and 'docker pull --quiet "${IMAGE}"' in pull["script"] and "exit 1" in pull["script"], (
+        'the smoke job must download the published image by digest (docker pull --quiet "${IMAGE}") and fail the job if it cannot'
+    )
+    assert pull.start() < body.index("bash scripts/smoke-image.sh"), "the smoke job must download the published image before it runs the smoke script"
+    # A by-hand run of an already published tag must stay read-only and must not publish.
+    assert re.search(r"^    permissions:\n      contents: read\n      packages: read\n", body, re.MULTILINE), (
+        "the smoke job must have only contents: read and packages: read"
+    )
+    assert re.search(r"^    if:[ \t]*github\.event_name == 'push'[ \t]*$", found["publish"], re.MULTILINE), (
+        "the publish job must run only for a pushed tag, so a by-hand run publishes nothing"
+    )
+    assert not re.search(r"^  (?:contents|packages|id-token|attestations):[ \t]*write", workflow.split("\njobs:", 1)[0], re.MULTILINE), (
+        "workflow-level permissions must stay read-only; the publish job asks for its own write permissions"
+    )
+    runs = re.findall(r"^        run:.*(?:\n(?:          .*|[ \t]*))*", body, re.MULTILINE)
+    assert not any("${{" in run for run in runs), "no run script may interpolate an expression; pass values through env"
+    assert "workflow_dispatch" in workflow.split("\njobs:", 1)[0] and "^v[0-9]+[.][0-9]+[.][0-9]+$" in body, (
+        "a by-hand run must validate its tag input against ^v[0-9]+[.][0-9]+[.][0-9]+$"
+    )
+    assert re.search(r"^        working-directory:[ \t]*tagged[ \t]*$", body, re.MULTILINE), (
+        "the smoke script must run from the tagged source, which knows the base that tag was built on"
+    )
     return platforms
 
 

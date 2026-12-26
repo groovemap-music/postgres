@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Fixed
+
+- The release's smoke job now downloads the exact per-platform image digest before it runs
+  `scripts/smoke-image.sh`, and fails with a clear message if the download fails. Since the
+  smoke script began refusing an image that is not present locally (v19.0.3's run), both smoke jobs
+  failed before testing anything, so v19.0.3 was published without a smoke test. `SKIP_BUILD=1`
+  still never downloads or builds an image on a developer's machine. `just lint` refuses a
+  `release.yml` whose smoke job does not download the image first.
+
+### Added
+
+- The `Publish image` workflow can be run by hand from `main` with a `tag` input (`vX.Y.Z`,
+  validated, never interpolated into a shell command) to smoke-test an already published tag on both
+  native platforms. It builds, publishes, attests and moves nothing, with read-only permissions, and
+  runs the tag's own smoke script, Dockerfile and `pyproject.toml`, so the tag is tested against the
+  base it was built on.
+
 ## v19.0.3
 
 - Operators: this release ships a new base build. `postgres:19-alpine` is pinned to digest `6b82e2d3`

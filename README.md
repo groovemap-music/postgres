@@ -283,11 +283,20 @@ so this does not change what a v18 tag publishes.
 
 Once the index is published, the release's `smoke` job runs `scripts/smoke-image.sh` on each
 platform's native runner (`ubuntu-24.04`, `ubuntu-24.04-arm`) against the exact platform image the
-tag's index points to, by digest, with `SKIP_BUILD=1`. It is the only automation that starts an
+tag's index points to: it downloads that digest (a failed download fails the job), then runs the
+smoke script on it with `SKIP_BUILD=1`, which never downloads or builds an image on its own. It is the only automation that starts an
 arm64 image. A platform image that fails the smoke test fails the release; the tag is already
 public by then, so do not pin that release, and cut a fixed one. `just lint` refuses a
-`release.yml` whose smoke job no longer runs every published platform natively
+`release.yml` whose smoke job no longer downloads and runs every published platform natively
 (`scripts/release_smoke.py`).
+
+To smoke-test an already published tag by hand, run the `Publish image` workflow from `main`
+(`workflow_dispatch`) with the `tag` input, e.g. `v19.0.3`. It builds, publishes, attests and moves
+nothing: the publish job is skipped and the smoke job has read-only permissions. The tag must match
+`vX.Y.Z` and is passed to steps only through an environment variable. The helper that finds the
+digest comes from `main`, but the smoke script, Dockerfile and `pyproject.toml` come from the tag's
+own checkout, so an older release is tested against the base it was built on and what it must contain,
+not whatever `main` names later.
 
 After a release, deployment and the shared server each review the published index digest and pin it,
 so each host pulls its native platform.
