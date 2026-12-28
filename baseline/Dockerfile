@@ -6,4 +6,4 @@
 # ecosystem reads it (directory /baseline) and bumps the tag and index digest together once a new
 # release is published. The digest is the multi-platform index's, not one platform's.
 # release/18 has no such file yet: its proof starts from the base it pins until a backport adds one.
-FROM ghcr.io/groovemap-music/postgres:v19.0.2@sha256:254193c0b0eff66cce5c0327b8afd7427d7a20034c23238d581ba3009756bf72
+FROM ghcr.io/groovemap-music/postgres:v19.0.3@sha256:58daa94571f78c5a787a5bf5be7f1e54f50b64637265ddfa5ee887d2236ab5d4
