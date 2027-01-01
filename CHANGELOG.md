@@ -1,6 +1,36 @@
 # Changelog
 
-## Unreleased
+## v19.0.5
+
+v19.0.4 was never published, so this is the first release with pgvector 1.0.0. Its Changed, Fixed and
+Added entries are under v19.0.4 below.
+
+**Before you upgrade** (existing databases; a new database needs nothing). This release ships pgvector
+1.0.0; v19.0.3 shipped 0.8.7 (v19.0.4 was never published). In this order:
+
+1. Back up first (`pg_dumpall`, or a copy of the stopped data directory). The extension update has no
+   downgrade script; going back means restoring that backup under v19.0.3.
+2. Pin the v19.0.5 index digest, not the tag, and swap the image. PostgreSQL stays 19.0, so there is no
+   `pg_upgrade`. Before the next step, the existing vectors and HNSW indexes still work: the collation
+   proof checks that the old index is still chosen for a nearest-neighbour query under the new image
+   (the query plan; it runs the answers after the update).
+3. In every database that has the extension, run `ALTER EXTENSION vector UPDATE;`. List the databases
+   with `SELECT datname FROM pg_database WHERE datallowconn;` and connect to each. `template1` counts if
+   it has the extension, or new databases are created with the old version.
+4. In each, check `SELECT extversion FROM pg_extension WHERE extname = 'vector';` says `1.0.0`. No
+   `REINDEX` is needed: the update script only adds `vector_dims(sparsevec)` and pgvector's notes name
+   no index format change. The proof confirms it on an index v19.0.2 built: same ten nearest neighbours
+   after the update, the index valid, and a new row taking.
+
+**What behaves differently** (only for queries that order by distance):
+
+- HNSW iterative index scans are on by default, which can slow queries with a distance filter; rewrite
+  them (materialized CTE, filter outside) or run `ALTER DATABASE dbname SET hnsw.iterative_scan = off;`.
+- The IVFFlat default `probes` is now `sqrt(lists)`; `ALTER DATABASE dbname SET ivfflat.probes = 1;`
+  restores the old value.
+- pgvector 1.0.0 dropped PostgreSQL 13 and 14; this image is PostgreSQL 19 (and v18.x.y stays on 0.8.7).
+
+See the README's "Upgrading pgvector".
 
 ### Fixed
 
@@ -22,32 +52,9 @@
 
 ## v19.0.4
 
-**Before you upgrade** (existing databases; a new database needs nothing). This release ships pgvector
-1.0.0; v19.0.3 shipped 0.8.7. In this order:
-
-1. Back up first (`pg_dumpall`, or a copy of the stopped data directory). The extension update has no
-   downgrade script; going back means restoring that backup under v19.0.3.
-2. Pin the v19.0.4 index digest, not the tag, and swap the image. PostgreSQL stays 19.0, so there is no
-   `pg_upgrade`. Before the next step, the existing vectors and HNSW indexes still work: the collation
-   proof checks that the old index is still chosen for a nearest-neighbour query under the new image
-   (the query plan; it runs the answers after the update).
-3. In every database that has the extension, run `ALTER EXTENSION vector UPDATE;`. List the databases
-   with `SELECT datname FROM pg_database WHERE datallowconn;` and connect to each. `template1` counts if
-   it has the extension, or new databases are created with the old version.
-4. In each, check `SELECT extversion FROM pg_extension WHERE extname = 'vector';` says `1.0.0`. No
-   `REINDEX` is needed: the update script only adds `vector_dims(sparsevec)` and pgvector's notes name
-   no index format change. The proof confirms it on an index v19.0.2 built: same ten nearest neighbours
-   after the update, the index valid, and a new row taking.
-
-**What behaves differently** (only for queries that order by distance):
-
-- HNSW iterative index scans are on by default, which can slow queries with a distance filter; rewrite
-  them (materialized CTE, filter outside) or run `ALTER DATABASE dbname SET hnsw.iterative_scan = off;`.
-- The IVFFlat default `probes` is now `sqrt(lists)`; `ALTER DATABASE dbname SET ivfflat.probes = 1;`
-  restores the old value.
-- pgvector 1.0.0 dropped PostgreSQL 13 and 14; this image is PostgreSQL 19 (and v18.x.y stays on 0.8.7).
-
-See the README's "Upgrading pgvector".
+**Never published.** The release run failed building `linux/arm64` (pgvector 1.0.0 needs `FLT16_MAX`,
+which musl lacks: see v19.0.5 above), so this tag has no image and no index. Its upgrade notes moved to
+v19.0.5, the first release anyone can pull; the entries below are what it changed.
 
 ### Changed
 
