@@ -128,22 +128,22 @@ Branch protection is not set in this repository:
 
 ## Using it
 
-The image is public. The current release is `v19.0.3`:
+The image is public. The current release is `v19.0.4`:
 
 ```bash
-docker pull ghcr.io/groovemap-music/postgres:v19.0.3
+docker pull ghcr.io/groovemap-music/postgres:v19.0.4
 ```
 
 Pin what you deploy by the release's index digest, not the tag;
-`docker buildx imagetools inspect ghcr.io/groovemap-music/postgres:v19.0.3` prints it. To check that
+`docker buildx imagetools inspect ghcr.io/groovemap-music/postgres:v19.0.4` prints it. To check that
 the image is the one this repository's tag built and attested (automation's reusable release
 workflow signs the attestation, so name it as the signer):
 
 ```bash
-gh attestation verify oci://ghcr.io/groovemap-music/postgres:v19.0.3 \
+gh attestation verify oci://ghcr.io/groovemap-music/postgres:v19.0.4 \
   --repo groovemap-music/postgres \
   --signer-workflow groovemap-music/automation/.github/workflows/reusable-release.yml \
-  --source-ref refs/tags/v19.0.3
+  --source-ref refs/tags/v19.0.4
 ```
 
 To run it, initialise the cluster the way GrooveMap's servers are (libc, `en_US.UTF-8`) and pass
@@ -154,7 +154,7 @@ docker run --detach --name groovemap-postgres \
   --env POSTGRES_PASSWORD=change-me --env POSTGRES_DB=groovemap \
   --env POSTGRES_INITDB_ARGS="--locale-provider=libc --locale=en_US.UTF-8" \
   --volume groovemap-postgres:/var/lib/postgresql --publish 127.0.0.1:5432:5432 \
-  ghcr.io/groovemap-music/postgres:v19.0.3 \
+  ghcr.io/groovemap-music/postgres:v19.0.4 \
   -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_utility=off
 ```
 
@@ -163,7 +163,7 @@ The same in Compose:
 ```yaml
 services:
   postgres:
-    image: ghcr.io/groovemap-music/postgres:v19.0.3
+    image: ghcr.io/groovemap-music/postgres:v19.0.4
     command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track_utility=off"]
     environment:
       POSTGRES_DB: groovemap
@@ -217,9 +217,15 @@ until told otherwise. Read upstream's [upgrade notes](https://github.com/pgvecto
 too; what matters for an existing database, from pgvector's changelog and its `0.8.7--1.0.0` update
 script:
 
-- **What you run.** Swap the image, then in every database that has the extension:
-  `ALTER EXTENSION vector UPDATE;`. Check with
-  `SELECT extversion FROM pg_extension WHERE extname = 'vector';` (`1.0.0`).
+- **Back up first.** pgvector ships no downgrade script, so `ALTER EXTENSION vector UPDATE` cannot be
+  undone. Take a backup (`pg_dumpall`, or a copy of the stopped data directory) before the update. To
+  go back, restore it under the previous image (v19.0.3). Running the previous image on an already
+  updated database is not tested here: it lacks the code behind the new `vector_dims(sparsevec)`, so
+  that one function would fail, but this image makes no claim beyond that.
+- **What you run, after the backup.** Pin the new index digest and swap the image (PostgreSQL stays
+  19.0: no `pg_upgrade`). Then in every database that has the extension, `template1` included if it
+  has it (`SELECT datname FROM pg_database WHERE datallowconn;` lists them): `ALTER EXTENSION vector UPDATE;`.
+  Check with `SELECT extversion FROM pg_extension WHERE extname = 'vector';` (`1.0.0`).
 - **No index rebuild.** The update script only adds `vector_dims(sparsevec)`. The upgrade notes name
   no change to the HNSW or IVFFlat on-disk format and ask for no `REINDEX`. `just collation-proof` checks
   it against an index the previous release built: the index answers the same nearest-neighbour query,
@@ -231,11 +237,6 @@ script:
   is now `sqrt(lists)`; `ALTER DATABASE dbname SET ivfflat.probes = 1;` restores the old value. Indexes
   use asynchronous I/O, so check `effective_io_concurrency`.
 - **Nothing removed for PostgreSQL 19.** pgvector 1.0.0 dropped PostgreSQL 13 and 14; this image is on 19.
-- **Going back.** pgvector ships no downgrade script, so `ALTER EXTENSION vector UPDATE` cannot be
-  undone. Before the update, take a backup (`pg_dump`, or a copy of the stopped data directory). To go
-  back, restore it under the previous image. Running the previous image on an already updated
-  database is not tested here: it lacks the code behind the new `vector_dims(sparsevec)`, so that one
-  function would fail, but this image makes no claim beyond that.
 
 ## Development
 
