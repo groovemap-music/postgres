@@ -22,7 +22,7 @@ def test_the_repository_dockerfile_passes() -> None:
     inputs = image_inputs.check(ROOT)
     assert inputs.base_repository == "postgres"
     assert inputs.base_tag == "19-alpine"
-    assert inputs.pgvector_version.startswith("v0.8.")
+    assert inputs.pgvector_version.startswith("v1.0.")
 
 
 @pytest.mark.parametrize(
@@ -33,8 +33,8 @@ def test_the_repository_dockerfile_passes() -> None:
         ("postgres:19-alpine@sha256:", "postgres:20-alpine@sha256:", "PostgreSQL 19"),
         ("postgres:19-alpine@sha256:", "pgvector/pgvector:19-alpine@sha256:", "official postgres"),
         ("FROM postgres:19-alpine@sha256:", "FROM postgres:19-alpine #sha256:", "FROM must pin"),
-        ("ARG PGVECTOR_VERSION=v0.8.7", "ARG PGVECTOR_VERSION=master", "release tag"),
-        ("ARG PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876", "ARG PGVECTOR_COMMIT=f37c13f", "40-character"),
+        ("ARG PGVECTOR_VERSION=v1.0.0", "ARG PGVECTOR_VERSION=master", "release tag"),
+        ("ARG PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc", "ARG PGVECTOR_COMMIT=5ffa949", "40-character"),
     ],
 )
 def test_a_loosened_pin_is_refused(old: str, new: str, message: str) -> None:

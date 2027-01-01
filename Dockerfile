@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:bde3983e9c939224420ddaf6b784cc30e09b035a4dea01f581230c50809f372e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # GrooveMap PostgreSQL: the official postgres:19-alpine image, unmodified, plus pgvector.
 #
@@ -17,8 +17,8 @@ FROM postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a
 # -march=native, which would tie the binary to the build host's CPU. clang22/llvm22 match the
 # base's own JIT toolchain (CLANG = clang-22 in its pgxs Makefile.global), so the bitcode it
 # installs for JIT inlining is readable. Build tools are added and removed in the same layer.
-ARG PGVECTOR_VERSION=v0.8.7
-ARG PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
+ARG PGVECTOR_VERSION=v1.0.0
+ARG PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc
 
 RUN apk add --no-cache --virtual .pgvector-build-deps git build-base clang22 llvm22 \
     && git clone --quiet --depth 1 --branch "${PGVECTOR_VERSION}" https://github.com/pgvector/pgvector.git /tmp/pgvector \

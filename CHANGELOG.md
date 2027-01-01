@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Changed
+
+- pgvector v0.8.7 to v1.0.0 (commit `5ffa949c`), and the `# syntax=` frontend pin to
+  `docker/dockerfile:1` digest `572cebbc`. Both were the weekly `pgvector-current` and
+  `syntax-current` CI failures. The collation proof's vector leg (seed under v19.0.2's 0.8.7, update,
+  compare answers) now also checks the old index is used and valid after the update and takes a new
+  row.
+
+**Before you upgrade** (existing databases; a new database needs nothing):
+
+- After swapping the image, run `ALTER EXTENSION vector UPDATE;` in every database that has the
+  extension, and check `SELECT extversion FROM pg_extension WHERE extname = 'vector';` says `1.0.0`.
+- No index must be rebuilt: the update script only adds `vector_dims(sparsevec)` and pgvector's notes
+  name no index format change.
+- HNSW iterative index scans are on by default, which can slow queries with a distance filter; rewrite
+  them (materialized CTE, filter outside) or run `ALTER DATABASE dbname SET hnsw.iterative_scan = off;`.
+  The IVFFlat default `probes` is now `sqrt(lists)`; `ALTER DATABASE dbname SET ivfflat.probes = 1;`
+  restores the old value.
+- pgvector 1.0.0 dropped PostgreSQL 13 and 14; this image is PostgreSQL 19 (and v18.x.y stays on 0.8.7).
+- To go back there is no downgrade script: restore a backup taken before the update under the previous
+  image. See the README's "Upgrading pgvector".
+
 ### Fixed
 
 - The release's smoke job now downloads the exact per-platform image digest before it runs

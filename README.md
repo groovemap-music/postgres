@@ -210,6 +210,33 @@ v18 releases, or `postgres:18-alpine`) moves with `pg_upgrade`, run on Alpine wi
 binaries and pgvector so the text order and vector data carry over unchanged; `just collation-proof`
 shows both (below).
 
+### Upgrading pgvector from 0.8.7 to 1.0.0 (images from v19.0.4)
+
+pgvector 1.0.0 is a major version, and a database keeps the extension version it was created with
+until told otherwise. Read upstream's [upgrade notes](https://github.com/pgvector/pgvector#upgrade-notes)
+too; what matters for an existing database, from pgvector's changelog and its `0.8.7--1.0.0` update
+script:
+
+- **What you run.** Swap the image, then in every database that has the extension:
+  `ALTER EXTENSION vector UPDATE;`. Check with
+  `SELECT extversion FROM pg_extension WHERE extname = 'vector';` (`1.0.0`).
+- **No index rebuild.** The update script only adds `vector_dims(sparsevec)`. The upgrade notes name
+  no change to the HNSW or IVFFlat on-disk format and ask for no `REINDEX`. `just collation-proof` checks
+  it against an index the previous release built: the index answers the same nearest-neighbour query,
+  is valid after the update and takes a new row.
+- **Query behaviour that changes.** HNSW iterative index scans are now on by default; a query with a
+  distance filter (`WHERE embedding <-> q < 5 ORDER BY embedding <-> q LIMIT 5`) can get slower.
+  Before upgrading, rewrite it with a `MATERIALIZED` CTE and the filter outside it, or keep the old
+  behaviour with `ALTER DATABASE dbname SET hnsw.iterative_scan = off;`. The IVFFlat default `probes`
+  is now `sqrt(lists)`; `ALTER DATABASE dbname SET ivfflat.probes = 1;` restores the old value. Indexes
+  use asynchronous I/O, so check `effective_io_concurrency`.
+- **Nothing removed for PostgreSQL 19.** pgvector 1.0.0 dropped PostgreSQL 13 and 14; this image is on 19.
+- **Going back.** pgvector ships no downgrade script, so `ALTER EXTENSION vector UPDATE` cannot be
+  undone. Before the update, take a backup (`pg_dump`, or a copy of the stopped data directory). To go
+  back, restore it under the previous image. Running the previous image on an already updated
+  database is not tested here: it lacks the code behind the new `vector_dims(sparsevec)`, so that one
+  function would fail, but this image makes no claim beyond that.
+
 ## Development
 
 ```bash
@@ -262,7 +289,8 @@ on any major move or none, it also seeds vector rows and an HNSW index under it;
 it checks the index is used, runs `ALTER EXTENSION vector UPDATE`, checks pgvector reached the version
 the image ships, and that the nearest-neighbour query returns the same rows. A pgvector bump is
 therefore read against an index the previous release built. pgvector's upgrade notes (0.8.7 to 1.0)
-ask for no `REINDEX`; the proof would show the old index failing if a release required one. It compares sort order, `lower()` order and index
+ask for no `REINDEX`; after the update the proof checks the old index is still used, valid and takes a
+write, so it would show the old index failing if a release required one. It compares sort order, `lower()` order and index
 order over 50,000 mixed-script strings, and runs `amcheck` (`bt_index_parent_check` with
 `heapallindexed`). As a control it loads the same rows into Debian's glibc `postgres` of the new major (pinned by digest in `control/Dockerfile`, which Dependabot bumps on `main`; `release/18` still floats its control until a backport adds that file), whose order
 must differ; that shows the probe can detect a collation change.

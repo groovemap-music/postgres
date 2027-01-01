@@ -20,7 +20,7 @@ CI = (ROOT / ".github/workflows/ci.yml").read_text()
 V087 = "f37c13f68b57d2c3472b2214fbcff699d6d34876"
 V086 = "8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c"
 V100 = "5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc"
-SYNTAX_PIN = "bde3983e9c939224420ddaf6b784cc30e09b035a4dea01f581230c50809f372e"
+SYNTAX_PIN = "572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
 
 # `git ls-remote --tags https://github.com/pgvector/pgvector.git` as it ended on 2026-12-14, when
 # the pin was current: lightweight tags only, so each line is the commit.
@@ -33,14 +33,19 @@ LS_REMOTE_087 = f"""\
 LS_REMOTE_100 = LS_REMOTE_087 + f"{V100}\trefs/tags/v1.0.0\n"
 
 
+# The repository's Dockerfile as it pinned pgvector before v1.0.0, so the older-pin cases stay testable.
+DOCKERFILE_087 = DOCKERFILE.replace("ARG PGVECTOR_VERSION=v1.0.0", "ARG PGVECTOR_VERSION=v0.8.7").replace(V100, V087)
+
+
 def _pinned(version: str = "v0.8.7", commit: str = V087) -> image_inputs.ImageInputs:
-    dockerfile = DOCKERFILE.replace("ARG PGVECTOR_VERSION=v0.8.7", f"ARG PGVECTOR_VERSION={version}").replace(V087, commit)
+    dockerfile = DOCKERFILE_087.replace("ARG PGVECTOR_VERSION=v0.8.7", f"ARG PGVECTOR_VERSION={version}").replace(V087, commit)
     return image_inputs.parse(dockerfile)
 
 
-def test_the_repository_pins_v087() -> None:
+def test_the_repository_pins_v100() -> None:
     inputs = image_inputs.parse(DOCKERFILE)
-    assert (inputs.pgvector_version, inputs.pgvector_commit) == ("v0.8.7", V087)
+    assert (inputs.pgvector_version, inputs.pgvector_commit) == ("v1.0.0", V100)
+    assert image_inputs.pgvector_current(inputs, LS_REMOTE_100) == f"ok: pgvector v1.0.0 ({V100}) is the newest release and its tag's commit"
 
 
 def test_the_newest_release_at_its_commit_passes() -> None:
@@ -209,12 +214,9 @@ def test_ci_without_a_weekly_pin_check_is_refused(old: str, message: str) -> Non
 
 
 def test_main_pgvector_current(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(image_inputs.sys, "stdin", io.StringIO(LS_REMOTE_087))
-    assert image_inputs.main(["pgvector-current"]) == 0
-    assert capsys.readouterr().out.startswith("ok: pgvector v0.8.7")
     monkeypatch.setattr(image_inputs.sys, "stdin", io.StringIO(LS_REMOTE_100))
-    with pytest.raises(AssertionError, match=r"v1\.0\.0 is released"):
-        image_inputs.main(["pgvector-current"])
+    assert image_inputs.main(["pgvector-current"]) == 0
+    assert capsys.readouterr().out.startswith("ok: pgvector v1.0.0")
 
 
 def test_main_syntax_tag_and_current(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

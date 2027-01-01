@@ -85,6 +85,25 @@ vector_version() {
     docker exec "$1" psql -X -U postgres -d groovemap -Atc \
         "SELECT e.extversion || ' ' || a.default_version FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname = 'vector'"
 }
+# After the extension update the index the old version built must still take writes and still find
+# what it holds: one row is inserted next to the query point inside a transaction (rolled back, so the
+# probe's answers stay comparable), and the index scan must return it first. The index must be valid.
+vector_index_takes_writes() {
+    run_sql "$1" <<'SQL'
+SELECT CASE WHEN indisvalid AND indisready THEN NULL ELSE 1 / 0 END FROM pg_index WHERE indexrelid = 'vector_probe_hnsw'::regclass;
+BEGIN;
+SET LOCAL enable_seqscan = off;
+INSERT INTO vector_probe VALUES (999999, '[40,40,40]');
+DO $$
+BEGIN
+    IF (SELECT id FROM vector_probe ORDER BY embedding <-> '[40,40,40]' LIMIT 1) IS DISTINCT FROM 999999 THEN
+        RAISE EXCEPTION 'the HNSW index built by the previous pgvector did not return a row inserted after the update';
+    END IF;
+END
+$$;
+ROLLBACK;
+SQL
+}
 # The nearest-neighbour query must go through the HNSW index the old image built, not a scan.
 vector_uses_index() {
     docker exec "$1" psql -X -U postgres -d groovemap -Atc \
@@ -147,7 +166,7 @@ run_sql "${volume}-new" < "${root}/sql/collation-probe.sql" | tee "${out}/new.tx
 if [[ "${with_vector}" == true ]]; then
     # The index the previous pgvector built answers first, as the server would after a bare image swap.
     # pgvector's notes (checked for 0.8.7 -> 1.0) ask for no REINDEX on upgrade, so none is run: a
-    # release that does must add it here, and this leg then shows the old index unreadable until it is.
+    # release that does must add it here, and this leg then shows the old index unusable until it is.
     vector_uses_index "${volume}-new" || { echo "FAIL: the HNSW index is not used under ${new}" >&2; exit 1; }
     echo 'ALTER EXTENSION vector UPDATE;' | run_sql "${volume}-new"
     new_vector_version="$(vector_version "${volume}-new")"
@@ -158,6 +177,11 @@ if [[ "${with_vector}" == true ]]; then
         exit 1
     fi
     echo "vector extension: ${old_vector_version% *} -> ${installed}"
+    if [[ "${old_vector_version% *}" == "${installed}" ]]; then
+        echo "note: the baseline already had pgvector ${installed}, so this run exercised no pgvector version change"
+    fi
+    vector_uses_index "${volume}-new" || { echo "FAIL: the HNSW index is not used after ALTER EXTENSION vector UPDATE" >&2; exit 1; }
+    vector_index_takes_writes "${volume}-new" || { echo "FAIL: the HNSW index the previous pgvector built is unusable after the update" >&2; exit 1; }
     vector_probe "${volume}-new" | tee -a "${out}/new.txt"
 fi
 

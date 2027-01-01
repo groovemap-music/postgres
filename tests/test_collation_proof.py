@@ -45,7 +45,7 @@ esac
 
 
 def _proof(
-    tmp_path: Path, *, vector: bool = True, ext_after: str = "0.8.7 0.8.7", baseline: str | None = "baseline:old"
+    tmp_path: Path, *, vector: bool = True, ext_after: str = "0.8.7 0.8.7", ext_before: str = "0.8.6 0.8.7", baseline: str | None = "baseline:old"
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     fake = tmp_path / "fake"
     (fake / "bin").mkdir(parents=True)
@@ -60,7 +60,7 @@ def _proof(
         "CONTROL_IMAGE": "control:19",
         "FAKE_DIR": str(fake),
         "FAKE_VECTOR": "yes" if vector else "no",
-        "FAKE_EXT": "0.8.6 0.8.7",
+        "FAKE_EXT": ext_before,
         "FAKE_EXT_AFTER": ext_after,
         "COLLATION_PROOF_DIR": str(tmp_path / "out"),
     }
@@ -86,6 +86,17 @@ def test_a_baseline_with_pgvector_runs_the_leg_on_the_same_major(tmp_path: Path)
     assert "ALTER EXTENSION vector UPDATE" in new
     assert "vector_knn" in new
     assert "vector extension: 0.8.6 -> 0.8.7" in result.stdout
+    # After the update the old index is checked again and must take a write and return it.
+    assert "INSERT INTO vector_probe VALUES (999999" in new
+    assert "indisvalid" in new
+    assert "exercised no pgvector version change" not in result.stdout
+
+
+def test_a_baseline_already_on_the_candidates_pgvector_says_no_version_changed(tmp_path: Path) -> None:
+    fake_before = "0.8.7 0.8.7"
+    result, _ = _proof(tmp_path, ext_before=fake_before)
+    assert result.returncode == 0, result.stderr
+    assert "exercised no pgvector version change" in result.stdout
 
 
 def test_a_baseline_without_pgvector_skips_the_leg(tmp_path: Path) -> None:
