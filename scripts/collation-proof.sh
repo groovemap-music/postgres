@@ -90,7 +90,13 @@ vector_version() {
 # probe's answers stay comparable), and the index scan must return it first. The index must be valid.
 vector_index_takes_writes() {
     run_sql "$1" <<'SQL'
-SELECT CASE WHEN indisvalid AND indisready THEN NULL ELSE 1 / 0 END FROM pg_index WHERE indexrelid = 'vector_probe_hnsw'::regclass;
+DO $$
+BEGIN
+    IF NOT COALESCE((SELECT indisvalid AND indisready FROM pg_index WHERE indexrelid = 'vector_probe_hnsw'::regclass), false) THEN
+        RAISE EXCEPTION 'the HNSW index vector_probe_hnsw is missing, invalid or not ready after the update';
+    END IF;
+END
+$$;
 BEGIN;
 SET LOCAL enable_seqscan = off;
 INSERT INTO vector_probe VALUES (999999, '[40,40,40]');
