@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the image locally (never pushed), or with SKIP_BUILD=1 runs IMAGE as it is (the release's
-# smoke job runs each published platform image by digest), and asserts what GrooveMap relies on, on a fresh cluster
+# Builds the image locally (never pushed; it first downloads the pinned base if that is absent), or with SKIP_BUILD=1 runs IMAGE as it is
+# and downloads nothing (the release's smoke job runs each published platform image by digest), and asserts what GrooveMap relies on, on a fresh cluster
 # initialised the way GrooveMap's servers are (libc provider, en_US.UTF-8):
 # the pinned pgvector release and pg_stat_statements install, an HNSW index is used and returns
 # the same nearest rows as an exact sequential scan, pg_stat_statements records ordinary statements
@@ -20,16 +20,27 @@ if [[ "${SKIP_BUILD:-}" != 1 ]]; then
     # (not the clock's, so a rebuild of one commit is labelled the same) and the commit.
     revision="$(git rev-parse HEAD)"
     created="$(git show -s --format=%cI "${revision}")"
+    # BuildKit uses the base without adding it to the image list, so the comparison below would not find
+    # it afterwards: download it here, only when it is absent, and say so if that fails.
+    base_to_build="$(python3 scripts/image_inputs.py base)"
+    if ! docker image inspect "${base_to_build}" >/dev/null 2>&1 && ! docker pull --quiet "${base_to_build}" >/dev/null; then
+        echo "FAIL: could not download the base image ${base_to_build}; nothing was built or tested" >&2
+        exit 1
+    fi
     docker build --tag "${image}" --build-arg BUILD_DATE="${created}" --build-arg VCS_REF="${revision}" --build-arg VERSION="local" .
 fi
 
 # The image is the pinned base plus the one pgvector layer, with the base's config: the Dockerfile
 # policy cannot see what a RUN changes, so compare what was built with the base it names.
 base="$(python3 scripts/image_inputs.py base)"
-docker image inspect "${base}" >/dev/null 2>&1 || docker pull --quiet "${base}" >/dev/null
+# With SKIP_BUILD=1 this script downloads nothing: a missing base is a clear failure that names the
+# command (a build downloads the base above, in a step of its own, so a failed pull is not read as a bad image).
 inspected="$(mktemp -d)"
 trap 'rm -rf "${inspected}"; cleanup' EXIT
-docker image inspect "${base}" >"${inspected}/base.json"
+if ! docker image inspect "${base}" >"${inspected}/base.json" 2>/dev/null; then
+    echo "FAIL: the base image ${base} is not present locally; download it first with \`docker pull ${base}\` (a build downloads it first)" >&2
+    exit 1
+fi
 if ! docker image inspect "${image}" >"${inspected}/image.json" 2>/dev/null; then
     echo "FAIL: image ${image} is not present locally; build it first with \`just image\` (SKIP_BUILD=1 reuses an existing image)" >&2
     exit 1
@@ -139,8 +150,13 @@ if [[ "${actual}" != "${expected}" ]]; then
 fi
 
 docker exec "${container}" test -s /usr/local/share/licenses/pgvector/LICENSE
-if docker exec "${container}" sh -c 'command -v git || command -v clang-21 || command -v gcc || command -v make'; then
+if docker exec "${container}" sh -c 'command -v git || command -v gcc || command -v make'; then
     echo "a build tool was left in the image" >&2
+    exit 1
+fi
+# The build tools are one apk virtual package, whatever compiler the Dockerfile names: it must be gone.
+if docker exec "${container}" apk info --installed .pgvector-build-deps >/dev/null 2>&1; then
+    echo "the .pgvector-build-deps packages were left in the image" >&2
     exit 1
 fi
 echo "ok: ${image} has pgvector ${want_vector} (HNSW agrees with an exact scan) and pg_stat_statements (records queries, track_utility off), musl en_US.UTF-8 ordering, no toolchain"

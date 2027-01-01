@@ -35,7 +35,8 @@ FAKE_DOCKER = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_DIR}/calls"
 case "$1" in
     image)
-        if [[ "$3" == *@sha256:* ]]; then cat "${FAKE_DIR}/base.json"
+        if [[ "$3" == *@sha256:* && -e "${FAKE_DIR}/no-base" ]]; then echo "Error: No such image: $3" >&2; exit 1
+        elif [[ "$3" == *@sha256:* ]]; then cat "${FAKE_DIR}/base.json"
         elif [[ -e "${FAKE_DIR}/no-image" ]]; then echo "Error: No such image: $3" >&2; exit 1
         else cat "${FAKE_DIR}/image.json"; fi ;;
     inspect) echo "${FAKE_RUNNING}" ;;
@@ -48,10 +49,13 @@ case "$1" in
             *"SELECT 1"*) exit 0 ;;
             *"SHOW server_version"*) echo "${FAKE_SERVER_VERSION}" ;;
             *"test -s"*) exit 0 ;;
+            *"apk info --installed .pgvector-build-deps"*) [[ -e "${FAKE_DIR}/leftover-deps" ]] && { echo .pgvector-build-deps; exit 0; }; exit 1 ;;
             *"command -v"*) exit 1 ;;
             *) echo "unexpected: $*" >&2; exit 99 ;;
         esac ;;
-    run|rm|pull|build) exit 0 ;;
+    pull) if [[ -e "${FAKE_DIR}/pull-fails" ]]; then echo "toomanyrequests" >&2; exit 1; fi; rm -f "${FAKE_DIR}/no-base"; exit 0 ;;
+    # A build does not add its base to the image list (BuildKit), so it never makes the base appear.
+    run|rm|build) exit 0 ;;
     *) echo "unexpected: $*" >&2; exit 99 ;;
 esac
 """
@@ -234,6 +238,75 @@ def test_skip_build_without_the_image_fails_naming_the_recipe(fake: Path) -> Non
     assert "groovemap-postgres:test is not present locally" in result.stderr
     assert "just image" in result.stderr
     assert not (fake / "sql").exists()
+
+
+def test_a_missing_base_fails_naming_the_pull_and_downloads_nothing(fake: Path) -> None:
+    # The script used to pull the base anonymously and silently: on a release runner a Docker Hub rate
+    # limit then failed the release for a reason that was not the image. It downloads nothing now.
+    (fake / "no-base").write_text("")
+    result = _smoke(fake)
+    assert result.returncode == 1
+    assert "the base image " in result.stderr
+    assert f"docker pull {image_inputs.check().base_reference}" in result.stderr
+    assert _calls(fake, "pull") == 0
+    assert not (fake / "sql").exists()
+
+
+def test_a_build_without_the_base_pulls_it_before_building(fake: Path) -> None:
+    (fake / "output").write_text(_expected(fake))
+    (fake / "no-base").write_text("")
+    result = _smoke(fake, build=True)
+    assert result.returncode == 0, result.stderr
+    calls = (fake / "calls").read_text().splitlines()
+    pulls = [i for i, line in enumerate(calls) if line.startswith("pull ")]
+    builds = [i for i, line in enumerate(calls) if line.startswith("build ")]
+    assert len(pulls) == 1
+    assert calls[pulls[0]] == f"pull --quiet {image_inputs.check().base_reference}"
+    assert len(builds) == 1
+    assert pulls[0] < builds[0]
+
+
+def test_a_failed_base_download_stops_before_the_build(fake: Path) -> None:
+    (fake / "no-base").write_text("")
+    (fake / "pull-fails").write_text("")
+    result = _smoke(fake, build=True)
+    assert result.returncode == 1
+    assert f"could not download the base image {image_inputs.check().base_reference}; nothing was built or tested" in result.stderr
+    assert _calls(fake, "build") == 0
+    assert not (fake / "sql").exists()
+
+
+def test_a_build_with_the_base_present_does_not_pull_it(fake: Path) -> None:
+    (fake / "output").write_text(_expected(fake))
+    result = _smoke(fake, build=True)
+    assert result.returncode == 0, result.stderr
+    assert _calls(fake, "pull") == 0
+    assert _calls(fake, "build ") == 1
+
+
+def test_skip_build_never_pulls_even_without_the_base(fake: Path) -> None:
+    (fake / "no-base").write_text("")
+    result = _smoke(fake)
+    assert result.returncode == 1
+    assert _calls(fake, "pull") == 0
+
+
+def test_a_run_never_downloads_an_image(fake: Path) -> None:
+    (fake / "output").write_text(_expected(fake))
+    assert _smoke(fake).returncode == 0
+    assert _calls(fake, "pull") == 0
+
+
+def test_the_build_tools_left_in_the_image_fail_whatever_compiler_they_hold(fake: Path) -> None:
+    # The old check looked for clang-21 by name while the Dockerfile installs clang22, so a leftover
+    # compiler passed. The apk virtual package that holds every build tool must simply be absent.
+    (fake / "output").write_text(_expected(fake))
+    (fake / "leftover-deps").write_text("")
+    result = _smoke(fake)
+    assert result.returncode == 1
+    assert ".pgvector-build-deps packages were left in the image" in result.stderr
+    assert _calls(fake, "apk info --installed .pgvector-build-deps") == 1
+    assert "clang-21" not in SCRIPT.read_text()
 
 
 def test_collation_proof_never_builds_and_fails_clearly_without_the_image(fake: Path) -> None:

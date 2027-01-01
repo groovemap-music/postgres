@@ -143,6 +143,18 @@ jobs:
             exit 1
           fi
 
+      # smoke-image.sh compares the image with the base it names and no longer downloads that base,
+      # so the release downloads it here, and a Docker Hub failure reads as what it is, not as a bad image.
+      - name: Download the base image
+        shell: bash
+        working-directory: tagged
+        run: |
+          base="$(python3 scripts/image_inputs.py base)"
+          if ! docker pull --quiet "${base}" >/dev/null; then
+            echo "::error::could not download the base image ${base} (Docker Hub, anonymous); the published image was not tested"
+            exit 1
+          fi
+
       - name: Smoke-test the published image
         shell: bash
         working-directory: tagged

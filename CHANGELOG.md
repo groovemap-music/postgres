@@ -26,6 +26,24 @@
 
 ### Fixed
 
+- `scripts/smoke-image.sh` pulled the base image it compares with anonymously and silently, so a Docker
+  Hub rate limit failed a release for a reason that was not the image, and the README said it downloaded
+  nothing. With `SKIP_BUILD=1` it now downloads nothing and fails naming `docker pull <base>` when the
+  base is missing. When it builds it downloads the base first, only if absent (BuildKit does not add the
+  base to the image list), and fails saying nothing was built or tested if it cannot. The release's smoke
+  job downloads the base in its own step with a clear error, and `just lint` refuses a `release.yml`
+  without that step.
+- The smoke test's leftover-toolchain check looked for `clang-21` while the image builds with
+  `clang22`. It now fails if the `.pgvector-build-deps` apk package that holds every build tool is still
+  installed, whatever compiler the Dockerfile names.
+- The collation proof's check that the old HNSW index is valid and ready after the update always failed
+  with "division by zero", on a healthy index too: PostgreSQL folds a constant `1 / 0` while planning.
+  It is a `DO` block that raises a clear error now.
+- Record: `v19.0.3` was published without its smoke test, and was smoke-tested afterwards by hand. The
+  `Publish image` run 51891964726 (`workflow_dispatch` on `main`, 2026-12-26, tag `v19.0.3`) passed on
+  both platforms: <https://github.com/groovemap-music/postgres/actions/runs/51891964726>; `linux/amd64`
+  `sha256:8243cb1f0624d277775bbc10b72e6c37db28e1f453901c84d8dda5921821a38e`, `linux/arm64`
+  `sha256:e72cf91ab0c7fa8357f442351c9ecb0675f9d4f7543261819067d7a6e3c6744b`.
 - The release's smoke job now downloads the exact per-platform image digest before it runs
   `scripts/smoke-image.sh`, and fails with a clear message if the download fails. Since the
   smoke script began refusing an image that is not present locally (v19.0.3's run), both smoke jobs

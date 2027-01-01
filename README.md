@@ -312,7 +312,10 @@ so this does not change what a v18 tag publishes.
 Once the index is published, the release's `smoke` job runs `scripts/smoke-image.sh` on each
 platform's native runner (`ubuntu-24.04`, `ubuntu-24.04-arm`) against the exact platform image the
 tag's index points to: it downloads that digest (a failed download fails the job), then runs the
-smoke script on it with `SKIP_BUILD=1`, which never downloads or builds an image on its own. It is the only automation that starts an
+smoke script on it with `SKIP_BUILD=1`. With `SKIP_BUILD=1` the script downloads nothing: the job also downloads the base image it
+compares with, in a step of its own (a failed download fails the job with that message), and run by
+hand the script stops naming `docker pull <base>` when the base is missing. When it builds (`just image`),
+it first downloads the base if that is absent, and fails saying nothing was built or tested if it cannot. It is the only automation that starts an
 arm64 image. A platform image that fails the smoke test fails the release; the tag is already
 public by then, so do not pin that release, and cut a fixed one. `just lint` refuses a
 `release.yml` whose smoke job no longer downloads and runs every published platform natively
@@ -325,6 +328,12 @@ nothing: the publish job is skipped and the smoke job has read-only permissions.
 digest comes from `main`, but the smoke script, Dockerfile and `pyproject.toml` come from the tag's
 own checkout, so an older release is tested against the base it was built on and what it must contain,
 not whatever `main` names later.
+
+`v19.0.3` was published without its smoke test (both jobs failed before testing anything). It was tested
+afterwards by hand: the `Publish image` run 51891964726 (`workflow_dispatch` on `main`, 2026-12-26,
+tag `v19.0.3`) passed on both platforms: [run 51891964726](https://github.com/groovemap-music/postgres/actions/runs/51891964726),
+images `linux/amd64` `sha256:8243cb1f0624d277775bbc10b72e6c37db28e1f453901c84d8dda5921821a38e`, `linux/arm64`
+`sha256:e72cf91ab0c7fa8357f442351c9ecb0675f9d4f7543261819067d7a6e3c6744b`.
 
 After a release, deployment and the shared server each review the published index digest and pin it,
 so each host pulls its native platform.

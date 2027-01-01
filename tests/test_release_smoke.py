@@ -138,6 +138,8 @@ def test_the_release_before_the_smoke_job_is_refused() -> None:
         ('SKIP_BUILD: "1"', 'SKIP_BUILD: "0"', "not rebuild it"),
         ("run: bash scripts/smoke-image.sh", "run: echo skipped", "must run scripts/smoke-image.sh"),
         ('docker pull --quiet "${IMAGE}"', "true", "must download the published image by digest"),
+        ('docker pull --quiet "${base}"', "true", "must download the base image"),
+        ("      - name: Download the base image\n", "      - name: Fetch it\n", "must download the base image"),
         ("            exit 1\n          fi\n\n      - name: Smoke-test", "          fi\n\n      - name: Smoke-test", "and fail the job if it cannot"),
         ("      packages: read\n", "      packages: write\n", "only contents: read and packages: read"),
         ("    if: github.event_name == 'push'\n", "", "publish job must run only for a pushed tag"),
