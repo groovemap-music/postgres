@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- pgvector 1.0.0 did not compile on `linux/arm64`, which failed the v19.0.4 release before anything was
+  published: `src/halfvec.h:84: 'FLT16_MAX' undeclared`. musl's `float.h` does not define it (pgvector
+  issue 1087; upstream fixed it after 1.0.0 in commit `59989d2a`, unreleased). The build now passes
+  `PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__"`, the compiler's own constant, which reaches both the gcc
+  objects and the clang bitcode. `PG_CFLAGS` is not used: it would replace pgvector's own flags. Drop
+  it when a pinned pgvector release carries the fix: `just lint` demands it for v1.0.0 and refuses it for any
+  other version.
+
+### Added
+
+- CI builds the image and runs the smoke test on a native `linux/arm64` runner (the `arm64-image` job)
+  on every pull request and push. It built `linux/amd64` only, so the arm64 failure surfaced at
+  release. `just lint` refuses a `ci.yml` without that job.
+- The smoke test checks halfvec, the type that failed to build: three thousand generated rows, an HNSW
+  index the plan must use, the same nearest rows as an exact scan, 65504 accepted and 70000 refused.
+
 ## v19.0.4
 
 **Before you upgrade** (existing databases; a new database needs nothing). This release ships pgvector

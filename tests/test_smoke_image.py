@@ -159,6 +159,25 @@ def test_the_expected_answers_pass(fake: Path) -> None:
     assert result.stdout.splitlines()[-1].startswith("ok: groovemap-postgres:test has pgvector ")
 
 
+def test_every_docker_exec_names_the_container_docker_run_started(fake: Path) -> None:
+    # The halfvec step once ran `docker exec -i "" psql`: an empty container name, which a real docker
+    # refuses and this stand-in (it matches on -i) would not have noticed without this check.
+    (fake / "output").write_text(_expected(fake))
+    (fake / "calls").write_text("")
+    result = _smoke(fake)
+    assert result.returncode == 0, result.stderr
+    lines = [line.split() for line in (fake / "calls").read_text().splitlines()]
+    (started,) = {words[words.index("--name") + 1] for words in lines if words[:1] == ["run"]}
+    assert started.startswith("groovemap-postgres-smoke-")
+    executed = [next(word for word in words[1:] if not word.startswith("-")) for words in lines if words[:1] == ["exec"]]
+    assert executed, "the script ran nothing in the container"
+    assert set(executed) == {started}, f"docker exec named {set(executed)}, but docker run --name is {started}"
+    # The halfvec checks are the last SQL the script sends, and they ran in that container.
+    sql = (fake / "sql").read_text()
+    assert "smoke_half_hnsw" in sql
+    assert "CREATE TABLE smoke_half" in sql
+
+
 @pytest.mark.parametrize(
     ("broken", "why"),
     [

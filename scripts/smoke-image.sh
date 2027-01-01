@@ -3,7 +3,7 @@
 # and downloads nothing (the release's smoke job runs each published platform image by digest), and asserts what GrooveMap relies on, on a fresh cluster
 # initialised the way GrooveMap's servers are (libc provider, en_US.UTF-8):
 # the pinned pgvector release and pg_stat_statements install, an HNSW index is used and returns
-# the same nearest rows as an exact sequential scan, pg_stat_statements records ordinary statements
+# the same nearest rows as an exact sequential scan (for vector and halfvec), pg_stat_statements records ordinary statements
 # while track_utility=off keeps utility statements (ALTER ROLE ... PASSWORD) out of it, text orders
 # by musl's rules, pgvector's license ships, no build toolchain is left behind, the image is its
 # pinned base plus one layer with the base's config, and its labels name that base. Removes its
@@ -149,6 +149,58 @@ if [[ "${actual}" != "${expected}" ]]; then
     exit 1
 fi
 
+# halfvec is where the arm64 build of pgvector 1.0.0 broke (HALF_MAX is FLT16_MAX), and the vector checks
+# above never touch it. Three thousand generated rows, an HNSW index the plan must use, the same five
+# nearest rows as an exact scan made with index scans off, and the half-precision range: 65504 is
+# accepted and 70000 is refused. The checks are a DO block that raises (a constant 1 / 0 would be folded
+# while the statement is planned, not run), so psql's ON_ERROR_STOP fails the script with the reason.
+docker exec -i "${container}" psql -X -v ON_ERROR_STOP=1 -U postgres -d groovemap -Atq >/dev/null <<'SQL'
+CREATE TABLE smoke_half (id int PRIMARY KEY, embedding halfvec(4));
+INSERT INTO smoke_half
+SELECT g, ARRAY[(g * 37) % 1009, (g * 91) % 997, (g * 53) % 991, (g * 17) % 983]::real[]::halfvec
+FROM generate_series(1, 3000) g;
+CREATE INDEX smoke_half_hnsw ON smoke_half USING hnsw (embedding halfvec_l2_ops);
+ANALYZE smoke_half;
+DO $$
+DECLARE
+    nearest CONSTANT text := 'SELECT id FROM smoke_half ORDER BY embedding <-> ''[500,400,300,200]'' LIMIT 5';
+    plan text;
+    by_index text;
+    by_scan text;
+    accepted text;
+BEGIN
+    SET LOCAL hnsw.ef_search = 200;
+    SET LOCAL enable_seqscan = off;
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) ' || nearest INTO plan;
+    IF plan NOT LIKE '%"Index Name": "smoke_half_hnsw"%' THEN
+        RAISE EXCEPTION 'the halfvec nearest-neighbour query did not use the HNSW index: %', plan;
+    END IF;
+    EXECUTE 'SELECT string_agg(id::text, '','') FROM (' || nearest || ') n' INTO by_index;
+    SET LOCAL enable_seqscan = on;
+    SET LOCAL enable_indexscan = off;
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) ' || nearest INTO plan;
+    IF plan NOT LIKE '%"Node Type": "Seq Scan"%' THEN
+        RAISE EXCEPTION 'the exact halfvec scan was not a sequential scan: %', plan;
+    END IF;
+    EXECUTE 'SELECT string_agg(id::text, '','') FROM (' || nearest || ') n' INTO by_scan;
+    IF by_index IS DISTINCT FROM by_scan OR by_index IS NULL THEN
+        RAISE EXCEPTION 'the halfvec HNSW index returned % but an exact scan returned %', by_index, by_scan;
+    END IF;
+    -- 65504 is the largest finite half-precision value (HALF_MAX) and is accepted; 70000 is refused (65505 rounds down to 65504, so it is accepted too).
+    SELECT '[65504]'::halfvec::text INTO accepted;
+    IF accepted IS DISTINCT FROM '[65504]' THEN
+        RAISE EXCEPTION 'halfvec did not accept 65504: %', accepted;
+    END IF;
+    BEGIN
+        PERFORM '[70000]'::halfvec;
+        RAISE EXCEPTION 'halfvec accepted 70000, above the half-precision maximum';
+    EXCEPTION WHEN numeric_value_out_of_range THEN
+        NULL;
+    END;
+END
+$$;
+SQL
+
 docker exec "${container}" test -s /usr/local/share/licenses/pgvector/LICENSE
 if docker exec "${container}" sh -c 'command -v git || command -v gcc || command -v make'; then
     echo "a build tool was left in the image" >&2
@@ -159,4 +211,4 @@ if docker exec "${container}" apk info --installed .pgvector-build-deps >/dev/nu
     echo "the .pgvector-build-deps packages were left in the image" >&2
     exit 1
 fi
-echo "ok: ${image} has pgvector ${want_vector} (HNSW agrees with an exact scan) and pg_stat_statements (records queries, track_utility off), musl en_US.UTF-8 ordering, no toolchain"
+echo "ok: ${image} has pgvector ${want_vector} (HNSW agrees with an exact scan, for vector and halfvec) and pg_stat_statements (records queries, track_utility off), musl en_US.UTF-8 ordering, no toolchain"
