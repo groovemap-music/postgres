@@ -53,6 +53,7 @@ def test_a_second_stage_is_refused() -> None:
     [
         ('test "$(git -C /tmp/pgvector rev-parse HEAD)" = "${PGVECTOR_COMMIT}"', "verified against PGVECTOR_COMMIT"),
         ('OPTFLAGS=""', "march=native"),
+        (' PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__"', "FLT16_MAX"),
         ("apk del --no-network .pgvector-build-deps", "removed in the same layer"),
         ("rm -rf /tmp/pgvector", "source is removed"),
         ("install -D -m 0644 /tmp/pgvector/LICENSE /usr/local/share/licenses/pgvector/LICENSE", "license ships"),
@@ -62,6 +63,24 @@ def test_a_weakened_build_recipe_is_refused(old: str, message: str) -> None:
     assert old in DOCKERFILE
     with pytest.raises(AssertionError, match=message):
         image_inputs.check_build_recipe(DOCKERFILE.replace(old, "true"))
+
+
+def test_the_flt16_workaround_is_dropped_with_the_release_that_fixes_it() -> None:
+    newer = DOCKERFILE.replace("ARG PGVECTOR_VERSION=v1.0.0", "ARG PGVECTOR_VERSION=v1.0.1")
+    with pytest.raises(AssertionError, match=r"issue 1087 in v1\.0\.0 only"):
+        image_inputs.check_build_recipe(newer)
+    image_inputs.check_build_recipe(newer.replace(' PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__"', ""))
+
+
+def test_v1_0_0_without_the_flt16_workaround_names_the_issue() -> None:
+    with pytest.raises(AssertionError, match="pgvector issue 1087"):
+        image_inputs.check_build_recipe(DOCKERFILE.replace(' PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__"', ""))
+
+
+def test_pg_cflags_is_refused() -> None:
+    # PG_CFLAGS on the make command line replaces pgvector's own flags instead of adding to them.
+    with pytest.raises(AssertionError, match="PG_CFLAGS"):
+        image_inputs.check_build_recipe(DOCKERFILE.replace('OPTFLAGS=""', 'OPTFLAGS="" PG_CFLAGS=-O0'))
 
 
 def test_a_second_run_layer_is_refused() -> None:

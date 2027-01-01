@@ -17,13 +17,18 @@ FROM postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a
 # -march=native, which would tie the binary to the build host's CPU. clang22/llvm22 match the
 # base's own JIT toolchain (CLANG = clang-22 in its pgxs Makefile.global), so the bitcode it
 # installs for JIT inlining is readable. Build tools are added and removed in the same layer.
+#
+# PG_CPPFLAGS defines FLT16_MAX, which src/halfvec.h uses and musl's float.h lacks, so v1.0.0 does
+# not compile on arm64 (pgvector issue 1087; fixed after 1.0.0 in commit 59989d2a, unreleased). It
+# reaches both the gcc objects and the clang bitcode. Never pass PG_CFLAGS: it replaces the
+# Makefile's own. Drop this when a pinned release carries that fix.
 ARG PGVECTOR_VERSION=v1.0.0
 ARG PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc
 
 RUN apk add --no-cache --virtual .pgvector-build-deps git build-base clang22 llvm22 \
     && git clone --quiet --depth 1 --branch "${PGVECTOR_VERSION}" https://github.com/pgvector/pgvector.git /tmp/pgvector \
     && test "$(git -C /tmp/pgvector rev-parse HEAD)" = "${PGVECTOR_COMMIT}" \
-    && make -C /tmp/pgvector OPTFLAGS="" \
+    && make -C /tmp/pgvector OPTFLAGS="" PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__" \
     && make -C /tmp/pgvector install \
     && install -D -m 0644 /tmp/pgvector/LICENSE /usr/local/share/licenses/pgvector/LICENSE \
     && rm -rf /tmp/pgvector \

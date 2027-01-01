@@ -33,6 +33,31 @@ jobs:
       coverage-files: coverage.xml
       coverage-flags: python,image
 
+  # The reusable job above builds and smokes the image on amd64 only, and pgvector once failed to
+  # compile on arm64 (v19.0.4: musl's float.h has no FLT16_MAX) while it stayed green. This job builds
+  # the same Dockerfile on a native arm64 runner and runs the same smoke test on it, so a change that
+  # breaks one platform fails before a tag. `just lint` refuses a ci.yml without it.
+  arm64-image:
+    name: Native linux/arm64 image builds and passes the smoke test
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify native runner
+        env:
+          RUNNER_ARCHITECTURE: ${{ runner.arch }}
+        run: |
+          if [[ "${RUNNER_ARCHITECTURE}" != ARM64 ]]; then
+            echo "::error::this job must run on a native ARM64 runner, not ${RUNNER_ARCHITECTURE}"
+            exit 1
+          fi
+      - run: bash scripts/smoke-image.sh
+
   # Upstream rebuilds postgres:19-alpine in place under the same tag. On the weekly run this job fails
   # while main pins anything but the build the tag points to now, until the bump is merged and
   # released (README: How long a base rebuild may wait). `just lint` refuses a ci.yml without it.

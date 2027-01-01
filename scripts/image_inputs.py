@@ -114,6 +114,8 @@ ALLOWED_ARGS = ("PGVECTOR_VERSION", "PGVECTOR_COMMIT", "BUILD_DATE", "VCS_REF", 
 # What the single RUN may execute, each command once its `&&` chain is split: the build installs
 # its toolchain, clones and verifies pgvector, builds and installs it, then removes both.
 ALLOWED_COMMANDS = ("apk", "git", "test", "make", "install", "rm")
+FLT16_WORKAROUND_VERSION = "v1.0.0"
+FLT16_WORKAROUND = 'PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__"'
 BUILD_DEPS = "apk add --no-cache --virtual .pgvector-build-deps git build-base clang22 llvm22"
 
 
@@ -176,6 +178,19 @@ def check_build_recipe(dockerfile: str) -> None:
     )
     assert 'rev-parse HEAD)" = "${PGVECTOR_COMMIT}"' in run, "the clone must be verified against PGVECTOR_COMMIT"
     assert 'OPTFLAGS=""' in run, 'pgvector must build with OPTFLAGS="" (no -march=native)'
+    # pgvector v1.0.0 needs FLT16_MAX on musl/arm64 (issue 1087, fixed after it); a release that carries the
+    # fix must not keep the define, so it is demanded for exactly that version and refused for any other.
+    version = next(match["value"] for match in ARG_LINE.finditer(dockerfile) if match["name"] == "PGVECTOR_VERSION")
+    if version == FLT16_WORKAROUND_VERSION:
+        assert FLT16_WORKAROUND in run, (
+            f"pgvector {version} does not compile on arm64 with musl (pgvector issue 1087): build it with {FLT16_WORKAROUND}"
+        )
+    else:
+        assert "FLT16_MAX" not in run, (
+            f"{FLT16_WORKAROUND} works around pgvector issue 1087 in {FLT16_WORKAROUND_VERSION} only; "
+            f"drop it for {version}, and check `just image` builds on arm64"
+        )
+    assert "PG_CFLAGS" not in run, "PG_CFLAGS would replace pgvector's own compiler flags; pass PG_CPPFLAGS"
     assert "apk add --no-cache --virtual .pgvector-build-deps" in run, "build tools are one virtual package"
     assert "apk del --no-network .pgvector-build-deps" in run, "build tools are removed in the same layer"
     assert "rm -rf /tmp/pgvector" in run, "the pgvector source is removed in the same layer"
@@ -503,7 +518,7 @@ def syntax_current(dockerfile: str, index: bytes) -> str:
 
 
 def check_ci(workflow: str) -> None:
-    """ci.yml runs `current`, `pgvector-current` and `syntax-current` on a schedule, so no stale pin goes unseen."""
+    """ci.yml runs `current`, `pgvector-current` and `syntax-current` on a schedule, and builds the image on native arm64."""
     assert re.search(r"^  schedule:[ \t]*\n    - cron:", workflow, re.MULTILINE), "ci.yml must run on a schedule"
     assert re.search(
         r'^      - run: docker buildx imagetools inspect --raw "\$\(python3 scripts/image_inputs\.py tag\)" \| python3 scripts/image_inputs\.py current[ \t]*$',
@@ -520,6 +535,12 @@ def check_ci(workflow: str) -> None:
         workflow,
         re.MULTILINE,
     ), "ci.yml must compare the `# syntax=` pin with what its tag points to (image_inputs.py syntax-current)"
+    assert re.search(r"^  arm64-image:[ \t]*\n(?:(?!^  \S).*\n)*?    runs-on: ubuntu-24\.04-arm[ \t]*$", workflow, re.MULTILINE), (
+        "ci.yml must build the image on a native arm64 runner (an arm64-image job on ubuntu-24.04-arm)"
+    )
+    assert re.search(r"^  arm64-image:[ \t]*\n(?:(?!^  \S).*\n)*?      - run: bash scripts/smoke-image\.sh[ \t]*$", workflow, re.MULTILINE), (
+        "ci.yml's arm64-image job must run scripts/smoke-image.sh, which builds the image and smoke-tests it"
+    )
 
 
 def postgres_version(version: str) -> str:

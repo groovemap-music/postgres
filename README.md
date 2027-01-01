@@ -128,22 +128,22 @@ Branch protection is not set in this repository:
 
 ## Using it
 
-The image is public. The current release is `v19.0.4`:
+The image is public. The current release is `v19.0.5`:
 
 ```bash
-docker pull ghcr.io/groovemap-music/postgres:v19.0.4
+docker pull ghcr.io/groovemap-music/postgres:v19.0.5
 ```
 
 Pin what you deploy by the release's index digest, not the tag;
-`docker buildx imagetools inspect ghcr.io/groovemap-music/postgres:v19.0.4` prints it. To check that
+`docker buildx imagetools inspect ghcr.io/groovemap-music/postgres:v19.0.5` prints it. To check that
 the image is the one this repository's tag built and attested (automation's reusable release
 workflow signs the attestation, so name it as the signer):
 
 ```bash
-gh attestation verify oci://ghcr.io/groovemap-music/postgres:v19.0.4 \
+gh attestation verify oci://ghcr.io/groovemap-music/postgres:v19.0.5 \
   --repo groovemap-music/postgres \
   --signer-workflow groovemap-music/automation/.github/workflows/reusable-release.yml \
-  --source-ref refs/tags/v19.0.4
+  --source-ref refs/tags/v19.0.5
 ```
 
 To run it, initialise the cluster the way GrooveMap's servers are (libc, `en_US.UTF-8`) and pass
@@ -154,7 +154,7 @@ docker run --detach --name groovemap-postgres \
   --env POSTGRES_PASSWORD=change-me --env POSTGRES_DB=groovemap \
   --env POSTGRES_INITDB_ARGS="--locale-provider=libc --locale=en_US.UTF-8" \
   --volume groovemap-postgres:/var/lib/postgresql --publish 127.0.0.1:5432:5432 \
-  ghcr.io/groovemap-music/postgres:v19.0.4 \
+  ghcr.io/groovemap-music/postgres:v19.0.5 \
   -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_utility=off
 ```
 
@@ -163,7 +163,7 @@ The same in Compose:
 ```yaml
 services:
   postgres:
-    image: ghcr.io/groovemap-music/postgres:v19.0.4
+    image: ghcr.io/groovemap-music/postgres:v19.0.5
     command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track_utility=off"]
     environment:
       POSTGRES_DB: groovemap
@@ -210,7 +210,7 @@ v18 releases, or `postgres:18-alpine`) moves with `pg_upgrade`, run on Alpine wi
 binaries and pgvector so the text order and vector data carry over unchanged; `just collation-proof`
 shows both (below).
 
-### Upgrading pgvector from 0.8.7 to 1.0.0 (images from v19.0.4)
+### Upgrading pgvector from 0.8.7 to 1.0.0 (images from v19.0.5)
 
 pgvector 1.0.0 is a major version, and a database keeps the extension version it was created with
 until told otherwise. Read upstream's [upgrade notes](https://github.com/pgvector/pgvector#upgrade-notes)
@@ -338,6 +338,11 @@ images `linux/amd64` `sha256:8243cb1f0624d277775bbc10b72e6c37db28e1f453901c84d8d
 
 After a release, deployment and the shared server each review the published index digest and pin it,
 so each host pulls its native platform.
+
+`v19.0.4` was never published: its arm64 build failed (pgvector 1.0.0 needs `FLT16_MAX`, which musl's
+`float.h` lacks), so the tag has no image. Use `v19.0.5`. Every CI run now also builds the image and
+runs the smoke test on a native arm64 runner (the `arm64-image` job), so a change that only breaks
+arm64 fails before a tag, not at release.
 
 ## Security
 

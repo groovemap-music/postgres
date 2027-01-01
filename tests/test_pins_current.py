@@ -205,6 +205,8 @@ def test_ci_checks_pgvector_and_the_frontend_weekly() -> None:
         ("| python3 scripts/image_inputs.py pgvector-current", "pgvector-current"),
         ("git ls-remote --tags https://github.com/pgvector/pgvector.git |", "pgvector-current"),
         ("| python3 scripts/image_inputs.py syntax-current", "syntax-current"),
+        ("runs-on: ubuntu-24.04-arm", "native arm64 runner"),
+        ("- run: bash scripts/smoke-image.sh", "smoke-image.sh"),
     ],
 )
 def test_ci_without_a_weekly_pin_check_is_refused(old: str, message: str) -> None:
