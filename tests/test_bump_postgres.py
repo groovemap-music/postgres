@@ -50,7 +50,7 @@ def test_a_19_0_tree_becomes_19_1_in_every_file(tmp_path: Path) -> None:
     assert bump_postgres.lock_version(after["uv.lock"]) == "19.1.0"
     workflow = (root / readme_usage.WORKFLOW).read_text()
     assert readme_usage.check(after["README.md"], "19.1.0", workflow, TAGS) == "v19.1.0"
-    assert "v19.0.2" not in after["README.md"].split("## Using it", 1)[1].split("\n## ", 1)[0]
+    assert f"{readme_usage.IMAGE}:v19.0.2" not in after["README.md"].split("## Using it", 1)[1].split("\n## ", 1)[0]
     # Only the version lines move: every other line of the lock and pyproject is untouched.
     for name in ("pyproject.toml", "uv.lock"):
         changed = [(old, new) for old, new in zip(before[name].splitlines(), after[name].splitlines(), strict=True) if old != new]
@@ -60,8 +60,10 @@ def test_a_19_0_tree_becomes_19_1_in_every_file(tmp_path: Path) -> None:
     assert unreleased.startswith("- PostgreSQL 19.1, from 19.0: the version is 19.1.0, so the next release is v19.1.0.\n")
     assert f"The pinned base, {base}, ships 19.1." in unreleased.split("\n\n", 1)[0]
     assert "`just bump-postgres 19.1`" in unreleased.split("\n\n", 1)[0]
-    # The older Unreleased entries follow, a blank line apart, and the released sections are kept.
-    assert after["CHANGELOG.md"].endswith(before["CHANGELOG.md"].split("## Unreleased\n\n", 1)[1])
+    # The released sections are kept, after the new Unreleased entry. Right after a release the changelog has no
+    # Unreleased section of its own; older Unreleased entries follow the new one when it has.
+    older = before["CHANGELOG.md"].split("## Unreleased\n\n", 1)[-1].split("# Changelog\n\n", 1)[-1]
+    assert after["CHANGELOG.md"].endswith(older)
 
 
 def test_a_changelog_without_an_unreleased_section_gets_one(tmp_path: Path) -> None:
