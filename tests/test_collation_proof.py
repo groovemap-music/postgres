@@ -88,7 +88,10 @@ def test_a_baseline_with_pgvector_runs_the_leg_on_the_same_major(tmp_path: Path)
     assert "vector extension: 0.8.6 -> 0.8.7" in result.stdout
     # After the update the old index is checked again and must take a write and return it.
     assert "INSERT INTO vector_probe VALUES (999999" in new
-    assert "indisvalid" in new
+    assert "indisvalid AND indisready" in new
+    # PostgreSQL folds a constant 1 / 0 while planning, so it fails on a healthy index: raise in a DO block.
+    assert "1 / 0" not in new
+    assert "RAISE EXCEPTION 'the HNSW index vector_probe_hnsw" in new
     assert "exercised no pgvector version change" not in result.stdout
 
 

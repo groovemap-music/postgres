@@ -111,6 +111,19 @@ def check_workflow(workflow: str) -> list[str]:
         'the smoke job must download the published image by digest (docker pull --quiet "${IMAGE}") and fail the job if it cannot'
     )
     assert pull.start() < body.index("bash scripts/smoke-image.sh"), "the smoke job must download the published image before it runs the smoke script"
+    # smoke-image.sh downloads nothing, not even the base it compares with, so the job downloads the
+    # base (named by the tagged checkout) in a step of its own, with a clear error, before the smoke step.
+    base = (
+        re.search(r"^        run: \|\n(?P<script>(?:          .*\n)+)", body[body.index("Download the base image") :], re.MULTILINE)
+        if "Download the base image" in body
+        else None
+    )
+    assert base and 'docker pull --quiet "${base}"' in base["script"] and "exit 1" in base["script"], (
+        'the smoke job must download the base image (docker pull --quiet "${base}") in its own step and fail the job if it cannot'
+    )
+    assert body.index("Download the base image") < body.index("bash scripts/smoke-image.sh"), (
+        "the smoke job must download the base image before it runs the smoke script"
+    )
     # A by-hand run of an already published tag must stay read-only and must not publish.
     assert re.search(r"^    permissions:\n      contents: read\n      packages: read\n", body, re.MULTILINE), (
         "the smoke job must have only contents: read and packages: read"
