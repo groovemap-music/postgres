@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## v18.7.1
+
+**Before you upgrade** (existing v18.7.0 databases; a new database needs nothing). PostgreSQL stays
+18.7 and pgvector stays 0.8.7, so there is no `pg_upgrade` and no `ALTER EXTENSION vector UPDATE`. In
+this order:
+
+1. Back up first (`pg_dumpall`, or a copy of the stopped data directory).
+2. Pin the v18.7.1 index digest, not the tag, swap the image and restart the container. The data
+   directory is read as it is: the base is still Alpine (musl) with the libc `en_US.UTF-8` collation.
+3. No `REINDEX` is needed. CI's collation proof passed for each of the two base bumps (0115267 to
+   160c9d7, 160c9d7 to 8b91ad9): text order unchanged and amcheck clean.
+
+**Going back:** pin the v18.7.0 index digest again and restart. Nothing in this release changes the
+data directory or the extension version, so the older image reads it unchanged. If something did go
+wrong, restore the backup from step 1 under v18.7.0.
 
 - Base bumped twice since v18.7.0, to postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
   (from 0115267ab5a5, through 160c9d7): the v18 line was outside the 14-day base window the README
