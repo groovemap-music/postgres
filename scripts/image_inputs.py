@@ -226,6 +226,19 @@ def check_text(dockerfile: str) -> None:
             raise PolicyError(f"Dockerfile:{number}: the only parser directive is the pinned `# syntax=` on line 1; found `{stripped[:40]}`")
 
 
+def decode_dockerfile(content: bytes) -> str:
+    """A Dockerfile's text with its line endings as they are on disk, or a PolicyError if it is not UTF-8.
+
+    Python's text mode turns a carriage return into a newline, which BuildKit does not: a step behind
+    `# note<CR>` is a comment to BuildKit and a step to the checks. `check_text` refuses it only if it
+    gets here.
+    """
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError as unreadable:
+        raise PolicyError(f"the Dockerfile is not UTF-8: {unreadable}") from None
+
+
 def checked_lines(dockerfile: str) -> list[tuple[str, str, int]]:
     """`instruction_lines` of a Dockerfile whose text passes `check_text`: the one parser every check reads."""
     check_text(dockerfile)
@@ -663,7 +676,7 @@ def check_image_pins(root: Path = ROOT) -> None:
 
 def check(root: Path = ROOT, dockerfile: str | None = None) -> ImageInputs:
     """Every static check on root's files; `dockerfile` stands in for root's Dockerfile when an edit is checked before it is written."""
-    dockerfile = (root / "Dockerfile").read_text() if dockerfile is None else dockerfile
+    dockerfile = decode_dockerfile((root / "Dockerfile").read_bytes()) if dockerfile is None else dockerfile
     inputs = parse(dockerfile)
     syntax(dockerfile)
     check_build_recipe(dockerfile)
@@ -785,13 +798,13 @@ def release_18_dockerfile(root: Path = ROOT) -> str:
     """
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     for arguments in (["fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{RELEASE_18_BRANCH}"], ["show", "FETCH_HEAD:Dockerfile"]):
-        done = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True, check=False, env=env)  # noqa: S603, S607
+        done = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, check=False, env=env)  # noqa: S603, S607
         if done.returncode != 0:
             raise PolicyError(
                 f"cannot read {RELEASE_18_BRANCH}'s Dockerfile from origin, so its pgvector pin is unchecked: "
-                f"`git {' '.join(arguments)}` failed: {' '.join(done.stderr.split())}"
+                f"`git {' '.join(arguments)}` failed: {' '.join(done.stderr.decode(errors='replace').split())}"
             )
-    return done.stdout
+    return decode_dockerfile(done.stdout)
 
 
 def release_18_pgvector_current(read_dockerfile: Callable[[], str], ls_remote: str, today: date) -> str:
@@ -996,7 +1009,7 @@ def main(argv: list[str]) -> int:
         return 0
     if argv == ["sync-labels"]:
         path = ROOT / "Dockerfile"
-        before = path.read_text()
+        before = decode_dockerfile(path.read_bytes())
         after = sync_labels(before)
         if after != before:
             path.write_text(after)
@@ -1028,11 +1041,11 @@ def main(argv: list[str]) -> int:
         return 0
     if argv == ["syntax-tag"]:
         check()
-        print(syntax((ROOT / "Dockerfile").read_text())[0])
+        print(syntax(decode_dockerfile((ROOT / "Dockerfile").read_bytes()))[0])
         return 0
     if argv == ["syntax-current"]:
         check()
-        print(syntax_current((ROOT / "Dockerfile").read_text(), sys.stdin.buffer.read()))
+        print(syntax_current(decode_dockerfile((ROOT / "Dockerfile").read_bytes()), sys.stdin.buffer.read()))
         return 0
     if argv == ["release"]:
         for path in release(release_version(ROOT, ref_name=os.environ.get("GITHUB_REF_NAME"))):

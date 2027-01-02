@@ -82,7 +82,7 @@ def plan(root: Path, target: str, tags: list[str]) -> Bump:
         )
     if not (minor > old_minor):
         raise PolicyError(f"pyproject.toml's version {old} already carries PostgreSQL {old_postgres}; {target} is not a newer minor")
-    dockerfile = (root / "Dockerfile").read_text()
+    dockerfile = image_inputs.decode_dockerfile((root / "Dockerfile").read_bytes())
     synced = image_inputs.sync_labels(dockerfile)
     inputs = image_inputs.check(root, dockerfile=synced)
     if inputs.base_tag.split(".")[0].split("-")[0] != str(major):

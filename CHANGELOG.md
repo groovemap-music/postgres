@@ -31,7 +31,8 @@
   `# escape=` line, any parser directive but the pinned `# syntax=`, carriage returns and other hidden line
   separators are refused, because BuildKit and the check could read them differently. The check now also
   refuses Unicode spaces (such as U+00A0): a backslash followed by one continued the line for the check but
-  not for BuildKit.
+  not for BuildKit. Carriage returns are now also refused in the file on disk: it was read with line endings
+  translated, so a `RUN` step behind `# note<CR>` was a comment to BuildKit and a step to the check.
 - The policy gates (`image_inputs.py`, `release_smoke.py`, `readme_usage.py`, `changelog_check.py`,
   `bump_postgres.py`) no longer use Python `assert`, so `python -O` or `PYTHONOPTIMIZE=1` cannot turn them
   off, and a refusal prints `error: <reason>` and exits 1 instead of a traceback. A test refuses a new
