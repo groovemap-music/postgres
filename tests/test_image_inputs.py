@@ -46,7 +46,7 @@ def test_a_loosened_pin_is_refused(old: str, new: str, message: str) -> None:
 
 def test_a_second_stage_is_refused() -> None:
     with pytest.raises(PolicyError, match="one stage"):
-        image_inputs.parse("FROM alpine:3.24@sha256:" + "0" * 64 + "\n" + DOCKERFILE)
+        image_inputs.parse(DOCKERFILE.replace("\nFROM postgres", "\nFROM alpine:3.24@sha256:" + "0" * 64 + "\nFROM postgres", 1))
 
 
 @pytest.mark.parametrize(
@@ -238,6 +238,112 @@ def test_an_added_instruction_names_its_line_and_rule(added: str, rule: str) -> 
     lines = len(DOCKERFILE.splitlines()) + 2
     with pytest.raises(PolicyError, match=rf"^Dockerfile:{lines}: .*{rule}"):
         image_inputs.check_build_recipe(DOCKERFILE + "\n" + added + "\n")
+
+
+GOOD_COMMIT = "ARG PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc"
+BAD_COMMIT = "f" * 40
+ONE_LINE_RUN = re.sub(r" \\\n\s+(&&)", r" \1", DOCKERFILE)
+
+
+def _everything_refused(dockerfile: str) -> None:
+    """Every entry point the release and CI use: the pins, the recipe, and the whole check."""
+    with pytest.raises(PolicyError):
+        image_inputs.check_build_recipe(dockerfile)
+    with pytest.raises(PolicyError):
+        image_inputs.check(ROOT, dockerfile)
+
+
+@pytest.mark.parametrize(
+    "mutated",
+    [
+        # Every ARG is in the RUN's environment, so a second name on one ARG is a command for make.
+        DOCKERFILE.replace("ARG PGVECTOR_VERSION=v1.0.0\n", "ARG PGVECTOR_VERSION=v1.0.0\nARG VERSION=1 MAKEFLAGS=--eval=$(shell id)\n"),
+        DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + "\nARG BUILD_DATE=1 PATH=/tmp/x"),
+        DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + "\nARG VERSION LD_PRELOAD=/x.so"),
+        DOCKERFILE.replace("\nARG BUILD_DATE\n", "\nARG BUILD_DATE=1\n"),
+        DOCKERFILE.replace("\nARG VCS_REF\n", "\nARG VCS_REF\nARG BUILD_DATE\n"),
+        # BuildKit reads these as ARG instructions; a case-sensitive, column-0 regex did not.
+        DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + f"\narg PGVECTOR_COMMIT={BAD_COMMIT}"),
+        DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + f"\n  ARG PGVECTOR_COMMIT={BAD_COMMIT}"),
+        DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + f'\nARG  PGVECTOR_COMMIT="{BAD_COMMIT}" X=1'),
+        DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + f"\n\tARG\tPGVECTOR_COMMIT={BAD_COMMIT}"),
+        # A wrong pin before the RUN and the right one after it: the RUN used the first.
+        DOCKERFILE.replace(GOOD_COMMIT, f"ARG PGVECTOR_COMMIT={BAD_COMMIT}").replace("ARG BUILD_DATE\n", f"ARG BUILD_DATE\n{GOOD_COMMIT}\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "ARG BUILD_DATE\nARG PGVECTOR_VERSION=v9.9.9\n"),
+        # A pin set again after the RUN, or twice before it.
+        DOCKERFILE + f"\n{GOOD_COMMIT}\n",
+        DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + "\n" + GOOD_COMMIT),
+        # The pins, the RUN and the labels in another order.
+        DOCKERFILE.replace("ARG BUILD_DATE\nARG VCS_REF\nARG VERSION\n", ""),
+        DOCKERFILE.replace(f"{GOOD_COMMIT}\n", "")
+        .replace("ARG PGVECTOR_VERSION=v1.0.0\n", f"ARG PGVECTOR_VERSION=v1.0.0\n{GOOD_COMMIT}\n", 1)
+        .replace("ARG PGVECTOR_VERSION=v1.0.0\n", "", 1),
+        DOCKERFILE.replace("ARG PGVECTOR_VERSION=v1.0.0\n", "RUN true\nARG PGVECTOR_VERSION=v1.0.0\n"),
+        DOCKERFILE.replace("\nFROM postgres", "\nARG VERSION=1\nFROM postgres", 1),
+        DOCKERFILE.split("\nLABEL ")[0] + "\n",
+        DOCKERFILE + '\nLABEL evil="1"\n',
+        DOCKERFILE.replace("io.groovemap.pgvector.commit=", "io.groovemap.other="),
+    ],
+    ids=lambda text: str(abs(hash(text)))[:6],
+)
+def test_the_whole_file_is_an_allowlist(mutated: str) -> None:
+    assert mutated != DOCKERFILE
+    _everything_refused(mutated)
+
+
+@pytest.mark.parametrize(
+    "mutated",
+    [
+        # `# escape=` on line 2 is still a parser directive: BuildKit then continues lines on a backtick, not a
+        # backslash, so `ARG BUILD_DATE=\` is a line of its own and `RUN id` a second RUN that this parser joined.
+        ONE_LINE_RUN.replace("\n#\n", "\n# escape=`\n#\n", 1).replace("ARG BUILD_DATE\n", "ARG BUILD_DATE=\\\nRUN id\n"),
+        DOCKERFILE.replace("\n#\n", "\n# escape=`\n#\n", 1),
+        DOCKERFILE.replace("\n#\n", "\n#escape=`\n#\n", 1),
+        DOCKERFILE.replace("\n#\n", "\n#   ESCAPE  =  `\n#\n", 1),
+        DOCKERFILE.replace("\n#\n", "\n# check=skip=all\n#\n", 1),
+        DOCKERFILE.replace("\n#\n", "\n# syntax=docker/dockerfile:1\n#\n", 1),
+        DOCKERFILE.replace("\n#\n", "\n# syntax=docker/dockerfile:1\n#\n", 1).replace("# syntax=docker/dockerfile:1@", "# syntax=x@", 1),
+        DOCKERFILE.replace("\n# GrooveMap PostgreSQL", "\n# SYNTAX=evil/frontend\n# GrooveMap PostgreSQL", 1),
+        "# escape=`\n" + DOCKERFILE,
+        "# check=skip=all\n" + DOCKERFILE,
+        "#syntax=docker/dockerfile:1\n" + DOCKERFILE.split("\n", 1)[1],
+        DOCKERFILE.replace("# syntax=docker/dockerfile:1@", "#  syntax=docker/dockerfile:1@", 1),
+        DOCKERFILE + "\n# syntax=docker/dockerfile:1\n",
+        # Where a line ends, and what separates words.
+        DOCKERFILE.replace("\n", "\r\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "ARG BUILD_DATE=\x0bRUN id\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "# x\u2028RUN id\nARG BUILD_DATE\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "# x\rRUN id\nARG BUILD_DATE\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "# x\x0cRUN id\nARG BUILD_DATE\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "# x\x85RUN id\nARG BUILD_DATE\n"),
+        "\ufeff" + DOCKERFILE,
+        DOCKERFILE.replace("ARG VCS_REF\n", "ARG VCS_REF\u200b\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "ARG BUILD_DATE=\\\\\nRUN id\n"),
+    ],
+    ids=lambda text: str(abs(hash(text)))[:6],
+)
+def test_text_that_buildkit_and_this_check_could_read_differently_is_refused(mutated: str) -> None:
+    assert mutated != DOCKERFILE
+    _everything_refused(mutated)
+
+
+def test_the_pins_are_read_by_the_parser_the_recipe_uses() -> None:
+    doubled = DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + f"\narg PGVECTOR_COMMIT={BAD_COMMIT}")
+    with pytest.raises(PolicyError, match="exactly one `ARG PGVECTOR_COMMIT="):
+        image_inputs.parse(doubled)
+    assert image_inputs.parse(DOCKERFILE).pgvector_commit == GOOD_COMMIT.removeprefix("ARG PGVECTOR_COMMIT=")
+
+
+def test_an_arg_named_with_a_second_name_says_so() -> None:
+    with pytest.raises(PolicyError, match=r"^Dockerfile:\d+: an ARG is one NAME or NAME=value"):
+        image_inputs.check_build_recipe(DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + "\nARG VERSION=1 MAKEFLAGS=x"))
+
+
+def test_a_dependabot_from_bump_and_the_label_sync_still_pass() -> None:
+    bumped = DOCKERFILE.replace(image_inputs.parse(DOCKERFILE).base_digest, "0" * 64)
+    image_inputs.check_build_recipe(bumped)
+    synced = image_inputs.sync_labels(bumped)
+    image_inputs.check_labels(synced, image_inputs.parse(synced), "MIT")
 
 
 def test_a_lowercase_instruction_is_read_like_an_uppercase_one() -> None:

@@ -25,6 +25,7 @@ import re
 import shlex
 import sys
 import tomllib
+import unicodedata
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,7 +45,8 @@ BASE_REPOSITORY = "postgres"
 POSTGRES_MAJOR = "19"
 BASE_TAG = re.compile(rf"{POSTGRES_MAJOR}(?:\.\d+)?-alpine(?:3\.\d+)?")
 FROM_LINE = re.compile(r"^FROM\s+(?P<repository>[^\s:@]+):(?P<tag>[^\s@]+)@sha256:(?P<digest>[0-9a-f]{64})\s*$", re.MULTILINE)
-ARG_LINE = re.compile(r"^ARG\s+(?P<name>[A-Z_]+)=(?P<value>\S+)\s*$", re.MULTILINE)
+# One ARG instruction is one name, with a default or without: `ARG NAME` or `ARG NAME=value`.
+ARG_SPEC = re.compile(r"(?P<name>[A-Z_]+)(?:=(?P<value>\S+))?")
 PGVECTOR_TAG = re.compile(r"v\d+\.\d+\.\d+")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 PGVECTOR_REPOSITORY = "https://github.com/pgvector/pgvector.git"
@@ -92,21 +94,25 @@ class ImageInputs:
 
 
 def parse(dockerfile: str) -> ImageInputs:
-    """The pinned inputs, or a PolicyError naming the first missing or loosened pin."""
-    froms = list(FROM_LINE.finditer(dockerfile))
-    stages = re.findall(r"^FROM\s", dockerfile, re.MULTILINE)
-    if len(stages) != 1:
-        raise PolicyError(f"the image is one stage FROM the official base; found {len(stages)} FROM lines")
-    if not froms:
+    """The pinned inputs, or a PolicyError naming the first missing or loosened pin.
+
+    The pins come from the same instruction parser `check_build_recipe` uses, so the values recorded in
+    the release evidence are the ones the RUN builds.
+    """
+    found = checked_lines(dockerfile)
+    froms = [arguments for keyword, arguments, _ in found if keyword == "FROM"]
+    if len(froms) != 1:
+        raise PolicyError(f"the image is one stage FROM the official base; found {len(froms)} FROM lines")
+    base = FROM_LINE.fullmatch(f"FROM {froms[0]}")
+    if not base:
         raise PolicyError("FROM must pin repository:tag@sha256:<digest>")
-    base = froms[0]
     if base["repository"] != BASE_REPOSITORY:
         raise PolicyError(f"the base must be the official {BASE_REPOSITORY} image, not {base['repository']}")
     if not BASE_TAG.fullmatch(base["tag"]):
         raise PolicyError(f"the base tag must be PostgreSQL {POSTGRES_MAJOR} on Alpine (musl), not {base['tag']}")
-    args = {match["name"]: match["value"] for match in ARG_LINE.finditer(dockerfile)}
-    version = args.get("PGVECTOR_VERSION", "")
-    commit = args.get("PGVECTOR_COMMIT", "")
+    args = pin_args(found)
+    version = args["PGVECTOR_VERSION"]
+    commit = args["PGVECTOR_COMMIT"]
     if not PGVECTOR_TAG.fullmatch(version):
         raise PolicyError(f"PGVECTOR_VERSION must be a release tag vX.Y.Z, not {version!r}")
     if not COMMIT.fullmatch(commit):
@@ -135,7 +141,7 @@ def instruction_lines(dockerfile: str) -> list[tuple[str, str, int]]:
     found: list[tuple[str, str, int]] = []
     pending = ""
     start = 0
-    for number, raw in enumerate(dockerfile.splitlines(), 1):
+    for number, raw in enumerate(dockerfile.split("\n"), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -158,16 +164,135 @@ def instructions(dockerfile: str) -> list[tuple[str, str]]:
     return [(keyword, arguments) for keyword, arguments, _ in instruction_lines(dockerfile)]
 
 
-def check_instructions(dockerfile: str) -> None:
+# Characters BuildKit and this parser could read differently: carriage returns, other line and
+# paragraph separators, vertical tab, form feed, zero-width and format characters. Only LF ends a line
+# and only a space or tab separates.
+_HIDDEN = ("Cc", "Cf", "Zl", "Zp")
+# A parser directive, as BuildKit reads it (`# key=value`, any case, any spacing), and the three it acts on.
+DIRECTIVE = re.compile(r"#\s*(?P<key>[a-zA-Z][a-zA-Z0-9]*)\s*=\s*(?P<value>.+?)\s*")
+ACTIVE_DIRECTIVE = re.compile(r"#\s*(?:syntax|escape|check)\s*=", re.IGNORECASE)
+
+
+def check_text(dockerfile: str) -> None:
+    """Refuse the text BuildKit and this parser could read differently, so the checks below see what BuildKit builds.
+
+    No character but LF, space and tab may separate or end a line; no line ends in two backslashes; the only
+    parser directive is the pinned `# syntax=` on line 1 (an `# escape=` there would change which character
+    continues a line, `# check=` would silence the build's own warnings), and a directive-looking comment
+    for syntax, escape or check anywhere else is refused, whether or not BuildKit would act on it.
+    """
+    lines = dockerfile.split("\n")
+    for number, text in enumerate(lines, 1):
+        for character in text:
+            if character not in " \t" and unicodedata.category(character) in _HIDDEN:
+                raise PolicyError(
+                    f"Dockerfile:{number}: U+{ord(character):04X} is not allowed; only LF ends a line and only a space or tab separates"
+                )
+        stripped = text.strip()
+        if not stripped.startswith("#") and stripped.endswith("\\\\"):
+            raise PolicyError(f"Dockerfile:{number}: a line ends in two backslashes; BuildKit and this check could read it differently")
+    for number, text in enumerate(lines, 1):
+        if number == 1 and SYNTAX_LINE.match(dockerfile):
+            continue
+        stripped = text.strip()
+        if number == 1 and re.match(r"#\s*syntax\s*=", stripped, re.IGNORECASE):
+            raise PolicyError("Dockerfile:1: the first line must pin its frontend: # syntax=docker/dockerfile:1@sha256:<digest>")
+        if stripped.startswith("#") and ACTIVE_DIRECTIVE.match(stripped):
+            raise PolicyError(f"Dockerfile:{number}: the only parser directive is the pinned `# syntax=` on line 1; found `{stripped[:40]}`")
+    for number, text in enumerate(lines, 1):
+        stripped = text.strip()
+        if not DIRECTIVE.fullmatch(stripped):
+            break
+        if number != 1 or not SYNTAX_LINE.match(dockerfile):
+            raise PolicyError(f"Dockerfile:{number}: the only parser directive is the pinned `# syntax=` on line 1; found `{stripped[:40]}`")
+
+
+def checked_lines(dockerfile: str) -> list[tuple[str, str, int]]:
+    """`instruction_lines` of a Dockerfile whose text passes `check_text`: the one parser every check reads."""
+    check_text(dockerfile)
+    return instruction_lines(dockerfile)
+
+
+def pin_args(found: list[tuple[str, str, int]]) -> dict[str, str]:
+    """PGVECTOR_VERSION and PGVECTOR_COMMIT as the instructions set them: each once, as `ARG NAME=value`, nothing after the value."""
+    pins: dict[str, list[str]] = {"PGVECTOR_VERSION": [], "PGVECTOR_COMMIT": []}
+    for keyword, arguments, line in found:
+        if keyword != "ARG":
+            continue
+        spec = ARG_SPEC.fullmatch(arguments)
+        if not spec:
+            raise PolicyError(
+                f"Dockerfile:{line}: an ARG is one NAME or NAME=value with no other text, so no name is hidden after the first; found {arguments[:40]!r}"
+            )
+        if spec["name"] in pins:
+            pins[spec["name"]].append(spec["value"] or "")
+    for name, values in pins.items():
+        if len(values) != 1:
+            raise PolicyError(f"{name} must be set by exactly one `ARG {name}=<value>`, before the RUN; found {len(values)}")
+    return {name: values[0] for name, values in pins.items()}
+
+
+# The instruction sequence of the whole file, after FROM: the pins, the one RUN, the build's own
+# arguments with no default (their value comes from the build command), then LABELs.
+SEQUENCE = (
+    ("FROM", None, "FROM <base>@sha256:<digest>"),
+    ("ARG", re.compile(r"PGVECTOR_VERSION=\S+"), "ARG PGVECTOR_VERSION=<tag>"),
+    ("ARG", re.compile(r"PGVECTOR_COMMIT=\S+"), "ARG PGVECTOR_COMMIT=<commit>"),
+    ("RUN", None, "the RUN that builds pgvector"),
+    ("ARG", re.compile(r"BUILD_DATE"), "ARG BUILD_DATE, with no default"),
+    ("ARG", re.compile(r"VCS_REF"), "ARG VCS_REF, with no default"),
+    ("ARG", re.compile(r"VERSION"), "ARG VERSION, with no default"),
+)
+LABEL_KEYS = (
+    "org.opencontainers.image.title",
+    "org.opencontainers.image.description",
+    "org.opencontainers.image.licenses",
+    "org.opencontainers.image.base.name",
+    "org.opencontainers.image.base.digest",
+    "org.opencontainers.image.created",
+    "org.opencontainers.image.revision",
+    "org.opencontainers.image.version",
+    "io.groovemap.pgvector.version",
+    "io.groovemap.pgvector.commit",
+)
+
+
+def check_sequence(found: list[tuple[str, str, int]]) -> None:
+    """The instructions are exactly FROM, the two pin ARGs, RUN, the three bare ARGs, then LABELs with known keys."""
+    for number, (keyword, pattern, description) in enumerate(SEQUENCE):
+        if number >= len(found):
+            raise PolicyError(f"Dockerfile ends early: instruction {number + 1} must be {description}")
+        have, arguments, line = found[number]
+        if have != keyword or (pattern is not None and not pattern.fullmatch(arguments)):
+            raise PolicyError(f"Dockerfile:{line}: instruction {number + 1} must be {description}; found {have} {arguments[:40]}")
+    rest = found[len(SEQUENCE) :]
+    if not rest:
+        raise PolicyError("Dockerfile ends early: it needs its LABEL instructions after the ARGs")
+    for keyword, arguments, line in rest:
+        if keyword != "LABEL":
+            raise PolicyError(f"Dockerfile:{line}: after the ARGs only LABEL may follow; found {keyword} {arguments[:40]}")
+        try:
+            keys = [pair.partition("=")[0] for pair in shlex.split(arguments)]
+        except ValueError as unreadable:
+            raise PolicyError(f"Dockerfile:{line}: LABEL is not readable: {unreadable}") from None
+        unknown = [key for key in keys if key not in LABEL_KEYS]
+        if unknown:
+            raise PolicyError(f"Dockerfile:{line}: LABEL {unknown[0]} is not one of the image's labels ({', '.join(LABEL_KEYS)})")
+
+
+def check_instructions(found: list[tuple[str, str, int]]) -> None:
     """Only FROM, ARG, RUN and LABEL, one stage, one RUN layer, and no ARG the build does not know."""
-    found = instruction_lines(dockerfile)
     for keyword, arguments, line in found:
         if keyword not in ALLOWED_INSTRUCTIONS:
             raise PolicyError(f"Dockerfile:{line}: the image may use only {', '.join(ALLOWED_INSTRUCTIONS)}; found {keyword} {arguments[:40]}")
         if keyword == "ARG":
-            name = arguments.partition("=")[0]
-            if name not in ALLOWED_ARGS:
-                raise PolicyError(f"Dockerfile:{line}: ARG {name} is not one of {', '.join(ALLOWED_ARGS)}")
+            spec = ARG_SPEC.fullmatch(arguments)
+            if not spec:
+                raise PolicyError(
+                    f"Dockerfile:{line}: an ARG is one NAME or NAME=value with no other text, so no name is hidden after the first; found {arguments[:40]!r}"
+                )
+            if spec["name"] not in ALLOWED_ARGS:
+                raise PolicyError(f"Dockerfile:{line}: ARG {spec['name']} is not one of {', '.join(ALLOWED_ARGS)}")
     stages = [line for keyword, _, line in found if keyword == "FROM"]
     if len(stages) != 1:
         raise PolicyError(
@@ -178,6 +303,7 @@ def check_instructions(dockerfile: str) -> None:
     runs = [line for keyword, _, line in found if keyword == "RUN"]
     if len(runs) != 1:
         raise PolicyError(f"Dockerfile:{runs[1] if len(runs) > 1 else 1}: pgvector is built in exactly one RUN layer; found {len(runs)}")
+    check_sequence(found)
 
 
 def run_steps(version: str) -> list[str]:
@@ -226,9 +352,10 @@ def check_build_recipe(dockerfile: str) -> None:
 
     Every refusal names the Dockerfile line it is about.
     """
-    check_instructions(dockerfile)
-    run, run_line = next((arguments, line) for keyword, arguments, line in instruction_lines(dockerfile) if keyword == "RUN")
-    version = next(match["value"] for match in ARG_LINE.finditer(dockerfile) if match["name"] == "PGVECTOR_VERSION")
+    found = checked_lines(dockerfile)
+    check_instructions(found)
+    run, run_line = next((arguments, line) for keyword, arguments, line in found if keyword == "RUN")
+    version = pin_args(found)["PGVECTOR_VERSION"]
     try:
         check_run_rules(run, version)
     except PolicyError as refused:
