@@ -97,13 +97,18 @@ syntax-current:
     docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py syntax-tag)" | uv run python scripts/image_inputs.py syntax-current
 
 # Offline: after a base bump to a new PostgreSQL minor (`just image` names the version), sets the
-# version to <MAJOR.MINOR>.0 in pyproject.toml, uv.lock and README.md, adds a CHANGELOG.md entry, and
-# checks the result. Refuses a new major or an older minor.
+# version to <MAJOR.MINOR>.0 in pyproject.toml and uv.lock, adds a CHANGELOG.md entry, and checks the
+# result. README.md keeps naming the published release. Refuses a new major or an older minor.
 bump-postgres version:
     uv run python scripts/bump_postgres.py {{version}}
     uv lock --check --offline
     uv run python scripts/readme_usage.py check
     uv run python scripts/image_inputs.py postgres-version
+
+# Network, read-only, downloads no image: pins a published release (vX.Y.Z) in baseline/Dockerfile by the
+# index digest the registry serves, and names it in README.md's commands. Fails for a tag with no image.
+bump-baseline tag:
+    docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py released | cut -d: -f1):{{tag}}" | uv run python scripts/bump_baseline.py {{tag}}
 
 # Offline: after a Dependabot base bump (which rewrites only the FROM line), sets the base.name and
 # base.digest labels to the FROM line in place; a second run changes nothing.
@@ -134,9 +139,12 @@ image:
 install-check: image
 
 # Opens a data directory initialised under the pinned base with the locally built image and proves
-# text ordering and amcheck are unchanged. Needs Docker and `just image` first; disposable.
+# text ordering and amcheck are unchanged. Needs Docker and `just image` first; disposable. The first run
+# starts from the newest published release, the second from the last one with pgvector 0.8, so the
+# extension update from 0.8 stays proven after a release ships the new pgvector.
 collation-proof:
     IMAGE={{image_tag}} bash scripts/collation-proof.sh
+    IMAGE={{image_tag}} BASELINE_IMAGE="$(uv run python scripts/image_inputs.py released-pgvector-0.8)" REQUIRE_PGVECTOR_CHANGE=1 COLLATION_PROOF_DIR=dist/collation-proof-pgvector-0.8 bash scripts/collation-proof.sh
 
 release-dry-run: check build
     cd dist && sha256sum --check SHA256SUMS 2>/dev/null || shasum -a 256 --check SHA256SUMS

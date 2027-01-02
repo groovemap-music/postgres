@@ -7,10 +7,12 @@ This makes that edit, the same way every time:
 
 - pyproject.toml's version becomes MAJOR.MINOR.0, the first revision of the new minor;
 - uv.lock's entry for this project names the same version;
-- README.md's "Using it" names v<version>, the next release (`readme_usage.py check` requires it);
 - CHANGELOG.md's Unreleased section gets an entry naming the base digest that ships the minor;
 - the Dockerfile's base.name and base.digest labels are set to its FROM line (`just sync-base-labels`),
   since Dependabot's pull request rewrote only that line.
+
+README.md is not edited: it names the published release baseline/Dockerfile pins, and the new version is
+not published yet. The bump refuses to run while either is behind (`just bump-baseline` moves both).
 
 It refuses another major (that is a pg_upgrade migration, not a bump), a minor that is not newer than
 the current one, and a Dockerfile whose base is not the major being bumped. Every file is edited in
@@ -92,23 +94,24 @@ def plan(root: Path, target: str, tags: list[str]) -> Bump:
     lock = (root / "uv.lock").read_text()
     if lock_version(lock) != old:
         raise PolicyError(f"uv.lock records {PROJECT} {lock_version(lock)}, but pyproject.toml says {old}; fix that first")
-    readme = (root / "README.md").read_text()
-    workflow = (root / readme_usage.WORKFLOW).read_text()
-    if readme_usage.check(readme, old, workflow, tags) != f"v{old}":
-        raise PolicyError(f"README.md does not name v{old} as the current release; fix that first")
+    # Against the new version, whose previous release must be the one the README and the baseline name.
+    readme_usage.check(
+        (root / readme_usage.README).read_text(),
+        (root / image_inputs.RELEASED_FILE).read_text(),
+        new,
+        (root / readme_usage.WORKFLOW).read_text(),
+        tags,
+    )
     changelog = (root / "CHANGELOG.md").read_text()
 
     files = {
         "pyproject.toml": _replace_once(pyproject, f'\nversion = "{old}"\n', f'\nversion = "{new}"\n', "pyproject.toml"),
         "uv.lock": _replace_once(lock, f'name = "{PROJECT}"\nversion = "{old}"\n', f'name = "{PROJECT}"\nversion = "{new}"\n', "uv.lock"),
-        "README.md": readme.replace(f"{readme_usage.IMAGE}:v{old}", f"{readme_usage.IMAGE}:v{new}")
-        .replace(f"refs/tags/v{old}", f"refs/tags/v{new}")
-        .replace(f"`v{old}`", f"`v{new}`"),
         "CHANGELOG.md": _unreleased(changelog, changelog_entry(target, old_postgres, new, inputs.base_reference)),
     }
     if synced != dockerfile:
         files["Dockerfile"] = synced
-    verify(files, new, target, workflow, tags)
+    verify(files, new, target)
     return Bump(old, new, files)
 
 
@@ -121,16 +124,14 @@ def _unreleased(changelog: str, entry: str) -> str:
     return f"{head}{UNRELEASED}\n{entry}\n{rest.lstrip('\n')}"
 
 
-def verify(files: dict[str, str], version: str, target: str, workflow: str, tags: list[str]) -> None:
-    """The four files agree on `version`, which carries PostgreSQL `target`."""
+def verify(files: dict[str, str], version: str, target: str) -> None:
+    """The three files agree on `version`, which carries PostgreSQL `target`."""
     if tomllib.loads(files["pyproject.toml"])["project"]["version"] != version:
         raise PolicyError(f"pyproject.toml's version is not {version}")
     if image_inputs.postgres_version(version) != target:
         raise PolicyError(f"{version} does not carry PostgreSQL {target}")
     if lock_version(files["uv.lock"]) != version:
         raise PolicyError(f"uv.lock's version is not {version}")
-    if readme_usage.check(files["README.md"], version, workflow, tags) != f"v{version}":
-        raise PolicyError(f"README.md does not name v{version}")
     unreleased = files["CHANGELOG.md"].partition(UNRELEASED)[2].split("\n## ", 1)[0]
     if f"`just bump-postgres {target}`" not in unreleased:
         raise PolicyError("CHANGELOG.md's Unreleased section must record the bump")
@@ -142,7 +143,7 @@ def bump(root: Path, target: str, tags: list[str]) -> Bump:
     for name, text in done.files.items():
         (root / name).write_text(text)
     written = {name: (root / name).read_text() for name in done.files}
-    verify(written, done.new, target, (root / readme_usage.WORKFLOW).read_text(), tags)
+    verify(written, done.new, target)
     return done
 
 

@@ -53,7 +53,7 @@ an upstream rebuild reaches this image only through a digest bump:
 3. A maintainer merges the bump once `just image` and `just collation-proof` pass, and releases it.
    Tagging needs operator approval.
 
-The README's "How long a base rebuild may wait" sets the target: **at most 14 days** from upstream's
+[How long a base rebuild may wait](docs/pins.md#how-long-a-base-rebuild-may-wait) sets the target: **at most 14 days** from upstream's
 build to a published release (up to 7 days for Dependabot to propose the bump, then up to 7 days to
 merge and release it). `release/18` keeps the same window for `postgres:18-alpine`.
 

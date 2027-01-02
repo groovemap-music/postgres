@@ -60,7 +60,7 @@ jobs:
 
   # Upstream rebuilds postgres:19-alpine in place under the same tag. On the weekly run this job fails
   # while main pins anything but the build the tag points to now, until the bump is merged and
-  # released (README: How long a base rebuild may wait). `just lint` refuses a ci.yml without it.
+  # released (docs/pins.md: How long a base rebuild may wait). `just lint` refuses a ci.yml without it.
   base-current:
     name: Pinned base is the current postgres:19-alpine
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

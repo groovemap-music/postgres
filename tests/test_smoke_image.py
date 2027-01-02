@@ -20,6 +20,7 @@ import pytest
 
 import bump_postgres
 import image_inputs
+import readme_usage
 
 
 if TYPE_CHECKING:
@@ -209,13 +210,12 @@ def _scratch_tree(tmp_path: Path) -> Path:
     shutil.copytree(ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     (root / ".github/workflows").mkdir(parents=True)
     (root / "control").mkdir()
-    (root / "baseline").mkdir()
+    shutil.copytree(ROOT / "baseline", root / "baseline")
     for name in (
         "Dockerfile",
         "NOTICE",
         "Justfile",
         "control/Dockerfile",
-        "baseline/Dockerfile",
         "pyproject.toml",
         "uv.lock",
         "README.md",
@@ -237,7 +237,7 @@ def test_a_new_minor_fails_naming_the_bump_and_passes_after_it(fake: Path, tmp_p
     assert before.returncode == 1
     assert f"the image runs PostgreSQL {newer}, but pyproject's version says {major}.{minor}" in before.stderr
     assert f"run: just bump-postgres {newer} " in before.stderr
-    tags = [f"v{major}.{minor}.0"]
+    tags = [f"v{major}.{minor}.0", readme_usage.named_tag((root / "README.md").read_text())]
     bump_postgres.bump(root, newer, tags)
     after = _smoke(fake, root=root, server_version=newer)
     assert after.returncode == 0, after.stderr

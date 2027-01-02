@@ -55,13 +55,15 @@ updates:
       docker-control:
         patterns: ["*"]
   # The baseline of the collation proof (baseline/Dockerfile): the last released GrooveMap image, by
-  # tag and index digest. Dependabot moves it to the newest published v19.x.y once that release exists.
+  # tag and index digest. Dependabot moves it to the newest published v19.x.y once that release exists,
+  # on the next weekday: README.md names the same release, so a weekly run left both behind for days.
+  # Its pull request needs `just bump-baseline <tag>`, which `just check` names. baseline/pgvector-0.8
+  # is not read from here, on purpose: that pin stays on the last release with pgvector 0.8.
   # Only main has it; release/18 starts its proof from the base it pins until a backport adds one.
   - package-ecosystem: docker
     directory: /baseline
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
     labels: [dependencies, docker]
     open-pull-requests-limit: 5
     ignore:

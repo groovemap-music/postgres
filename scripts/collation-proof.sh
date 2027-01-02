@@ -9,7 +9,9 @@
 # major. When the new image is a newer PostgreSQL major, the data directory is carried over the way a
 # server is upgraded: pg_upgrade (copy mode) run on Alpine with the old image's binaries. As a
 # control it loads the same rows into Debian's glibc postgres image, whose ordering must differ, so
-# the probe is shown to tell the two libcs apart. Disposable: removes its containers and volumes.
+# the probe is shown to tell the two libcs apart. REQUIRE_PGVECTOR_CHANGE=1 fails a run whose baseline
+# has no pgvector or already has the new image's version: `just collation-proof` sets it for its second
+# run, from the last release with pgvector 0.8 (baseline/pgvector-0.8/Dockerfile). Disposable: removes its containers and volumes.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -132,6 +134,10 @@ if [[ "${with_vector}" == true ]]; then
     vector_probe "${volume}-old" | tee -a "${out}/old.txt"
     old_vector_version="$(vector_version "${volume}-old")"
 else
+    if [[ "${REQUIRE_PGVECTOR_CHANGE:-}" == 1 ]]; then
+        echo "FAIL: ${old} ships no pgvector, but this run must prove a pgvector version change" >&2
+        exit 1
+    fi
     echo "== ${old} ships no pgvector: the vector leg is skipped"
 fi
 docker stop --timeout 30 "${volume}-old" >/dev/null
@@ -184,6 +190,10 @@ if [[ "${with_vector}" == true ]]; then
     fi
     echo "vector extension: ${old_vector_version% *} -> ${installed}"
     if [[ "${old_vector_version% *}" == "${installed}" ]]; then
+        if [[ "${REQUIRE_PGVECTOR_CHANGE:-}" == 1 ]]; then
+            echo "FAIL: ${old} already has pgvector ${installed}, but this run must prove a pgvector version change" >&2
+            exit 1
+        fi
         echo "note: the baseline already had pgvector ${installed}, so this run exercised no pgvector version change"
     fi
     vector_uses_index "${volume}-new" || { echo "FAIL: the HNSW index is not used after ALTER EXTENSION vector UPDATE" >&2; exit 1; }

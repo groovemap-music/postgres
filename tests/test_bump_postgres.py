@@ -19,22 +19,27 @@ if TYPE_CHECKING:
 
 
 ROOT = bump_postgres.ROOT
-FILES = ("pyproject.toml", "uv.lock", "README.md", "CHANGELOG.md")
+FILES = ("pyproject.toml", "uv.lock", "CHANGELOG.md")
+PUBLISHED = ("README.md", "baseline/Dockerfile")
 TAGS = ["v18.6.0", "v18.7.0", "v19.0.0", "v19.0.1", "v19.0.2"]
 
 
 def _scratch(tmp_path: Path, version: str = "19.0.2") -> Path:
-    """The files the bump reads and edits, with pyproject, uv.lock and the README at `version`."""
+    """The files the bump reads and edits, with pyproject and uv.lock at `version`, and that release published."""
     root = tmp_path / "repo"
     (root / ".github/workflows").mkdir(parents=True)
     (root / "control").mkdir()
-    (root / "baseline").mkdir()
-    for name in ("Dockerfile", "NOTICE", "CHANGELOG.md", "Justfile", "control/Dockerfile", "baseline/Dockerfile", ".github/workflows/release.yml"):
+    shutil.copytree(ROOT / "baseline", root / "baseline")
+    for name in ("Dockerfile", "NOTICE", "CHANGELOG.md", "Justfile", "control/Dockerfile", ".github/workflows/release.yml"):
         shutil.copy(ROOT / name, root / name)
     current = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    for name in ("pyproject.toml", "uv.lock", "README.md"):
+    for name in ("pyproject.toml", "uv.lock"):
+        (root / name).write_text((ROOT / name).read_text().replace(f'version = "{current}"', f'version = "{version}"'))
+    named = readme_usage.named_tag((ROOT / "README.md").read_text())
+    for name in PUBLISHED:
+        text = (ROOT / name).read_text()
         (root / name).write_text(
-            (ROOT / name).read_text().replace(f'version = "{current}"', f'version = "{version}"').replace(f"v{current}", f"v{version}")
+            text.replace(f"{readme_usage.IMAGE}:{named}", f"{readme_usage.IMAGE}:v{version}").replace(f"refs/tags/{named}", f"refs/tags/v{version}")
         )
     return root
 
@@ -42,6 +47,7 @@ def _scratch(tmp_path: Path, version: str = "19.0.2") -> Path:
 def test_a_19_0_tree_becomes_19_1_in_every_file(tmp_path: Path) -> None:
     root = _scratch(tmp_path)
     before = {name: (root / name).read_text() for name in FILES}
+    published = {name: (root / name).read_text() for name in PUBLISHED}
     done = bump_postgres.bump(root, "19.1", TAGS)
     assert (done.old, done.new) == ("19.0.2", "19.1.0")
     after = {name: (root / name).read_text() for name in FILES}
@@ -50,8 +56,10 @@ def test_a_19_0_tree_becomes_19_1_in_every_file(tmp_path: Path) -> None:
     assert image_inputs.postgres_version(image_inputs.release_version(root)) == "19.1"
     assert bump_postgres.lock_version(after["uv.lock"]) == "19.1.0"
     workflow = (root / readme_usage.WORKFLOW).read_text()
-    assert readme_usage.check(after["README.md"], "19.1.0", workflow, TAGS) == "v19.1.0"
-    assert f"{readme_usage.IMAGE}:v19.0.2" not in after["README.md"].split("## Using it", 1)[1].split("\n## ", 1)[0]
+    # v19.1.0 is not published yet: the README and the baseline keep naming v19.0.2, before, during and after its tag.
+    assert {name: (root / name).read_text() for name in PUBLISHED} == published
+    for tags in (TAGS, [*TAGS, "v19.1.0"]):
+        assert readme_usage.check(published["README.md"], published["baseline/Dockerfile"], "19.1.0", workflow, tags) == "v19.0.2"
     # Only the version lines move: every other line of the lock and pyproject is untouched.
     for name in ("pyproject.toml", "uv.lock"):
         changed = [(old, new) for old, new in zip(before[name].splitlines(), after[name].splitlines(), strict=True) if old != new]
@@ -103,13 +111,21 @@ def test_a_lock_out_of_step_with_pyproject_is_refused(tmp_path: Path) -> None:
         bump_postgres.bump(root, "19.1", TAGS)
 
 
+def test_a_bump_is_refused_while_the_last_release_is_not_the_one_named(tmp_path: Path) -> None:
+    root = _scratch(tmp_path)
+    before = {name: (root / name).read_text() for name in FILES}
+    with pytest.raises(PolicyError, match=r"run: just bump-baseline v19\.0\.3"):
+        bump_postgres.bump(root, "19.1", [*TAGS, "v19.0.3"])
+    assert {name: (root / name).read_text() for name in FILES} == before
+
+
 def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     assert bump_postgres.main([]) == 2
     root = _scratch(tmp_path)
     monkeypatch.setattr(bump_postgres, "ROOT", root)
     monkeypatch.setattr(readme_usage, "git_tags", lambda _root: TAGS)
     assert bump_postgres.main(["19.1"]) == 0
-    assert capsys.readouterr().out.startswith("ok: 19.0.2 -> 19.1.0 (PostgreSQL 19.1) in pyproject.toml, uv.lock, README.md, CHANGELOG.md")
+    assert capsys.readouterr().out.startswith("ok: 19.0.2 -> 19.1.0 (PostgreSQL 19.1) in pyproject.toml, uv.lock, CHANGELOG.md")
 
 
 def test_the_justfile_recipe_runs_the_bump_and_checks_the_lock() -> None:

@@ -72,7 +72,7 @@ VERSION = re.compile(r"v?(?P<postgres>\d+\.\d+)\.(?P<revision>\d+)")
 
 # Upstream rebuilds postgres:19-alpine in place (Alpine updates, docker-library fixes) under the same
 # tag. `current` holds the pin to the build the tag points to now; the weekly CI run runs it, so a
-# rebuild main has not taken fails there until it is pinned and released (README: "How long a base
+# rebuild main has not taken fails there until it is pinned and released (docs/pins.md: "How long a base
 # rebuild may wait"). The platforms are the ones a release publishes, which the base must carry.
 PLATFORMS = ("linux/amd64", "linux/arm64")
 INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
@@ -619,22 +619,26 @@ def control(dockerfile: str) -> str:
 
 
 RELEASED_FILE = "baseline/Dockerfile"
+# The last release with pgvector 0.8, which the collation proof also starts from: it keeps the 0.8 to 1.x
+# extension update proven once the newest release ships the candidate's own pgvector. Dependabot reads
+# /baseline only, not this folder below it, so nothing bumps this pin.
+PGVECTOR_08_FILE = "baseline/pgvector-0.8/Dockerfile"
 RELEASED_REPOSITORY = "ghcr.io/groovemap-music/postgres"
 RELEASED_TAG = re.compile(r"v\d+\.\d+\.\d+")
 
 
-def released(dockerfile: str) -> str:
-    """The last released GrooveMap image, `ghcr.io/groovemap-music/postgres:v<x.y.z>@sha256:<index digest>`, or a PolicyError.
+def released(dockerfile: str, name: str = RELEASED_FILE) -> str:
+    """A released GrooveMap image pinned in `name`, `ghcr.io/groovemap-music/postgres:v<x.y.z>@sha256:<index digest>`, or a PolicyError.
 
     The collation proof starts from it, so the data it reads was written by a published image: pgvector
     included, which the official base does not ship. A floating tag would test whatever it points to today.
     """
     froms = re.findall(r"^FROM\s.*$", dockerfile, re.MULTILINE)
     if len(froms) != 1:
-        raise PolicyError(f"{RELEASED_FILE} is one FROM line; found {len(froms)}")
+        raise PolicyError(f"{name} is one FROM line; found {len(froms)}")
     match = FROM_LINE.fullmatch(froms[0])
     if not match:
-        raise PolicyError(f"{RELEASED_FILE} must pin its FROM as repository:tag@sha256:<digest>")
+        raise PolicyError(f"{name} must pin its FROM as repository:tag@sha256:<digest>")
     if match["repository"] != RELEASED_REPOSITORY:
         raise PolicyError(f"the baseline must be {RELEASED_REPOSITORY}, not {match['repository']}")
     if not RELEASED_TAG.fullmatch(match["tag"]):
@@ -685,6 +689,7 @@ def check(root: Path = ROOT, dockerfile: str | None = None) -> ImageInputs:
     check_labels(dockerfile, inputs, project_license(root))
     control((root / CONTROL_FILE).read_text())
     released((root / RELEASED_FILE).read_text())
+    released((root / PGVECTOR_08_FILE).read_text(), PGVECTOR_08_FILE)
     check_image_pins(root)
     return inputs
 
@@ -722,7 +727,7 @@ def current(inputs: ImageInputs, index: bytes, now: datetime | None = None) -> s
         raise PolicyError(
             f"{inputs.base_repository}:{inputs.base_tag} now points to sha256:{digest} ({release}, {age}), "
             f"but the Dockerfile pins sha256:{inputs.base_digest}. Merge the base bump, run `just image` and "
-            "`just collation-proof`, and release it (README: How long a base rebuild may wait)."
+            "`just collation-proof`, and release it (docs/pins.md: How long a base rebuild may wait)."
         )
     return f"ok: {inputs.base_reference} is what {inputs.base_repository}:{inputs.base_tag} points to ({release})"
 
@@ -1057,6 +1062,9 @@ def main(argv: list[str]) -> int:
     if argv == ["released"]:
         print(released((ROOT / RELEASED_FILE).read_text()))
         return 0
+    if argv == ["released-pgvector-0.8"]:
+        print(released((ROOT / PGVECTOR_08_FILE).read_text(), PGVECTOR_08_FILE))
+        return 0
     if argv == ["postgres-version"]:
         print(postgres_version(release_version(ROOT)))
         return 0
@@ -1065,7 +1073,7 @@ def main(argv: list[str]) -> int:
         return 0
     print(
         "usage: image_inputs.py check | base | control | tag | current < index.json | pgvector-current < ls-remote.txt"
-        " | release-18-pgvector-current < ls-remote.txt | syntax-tag | syntax-current < index.json | released | compare-base <base.json> <image.json>"
+        " | release-18-pgvector-current < ls-remote.txt | syntax-tag | syntax-current < index.json | released | released-pgvector-0.8 | compare-base <base.json> <image.json>"
         " | image-labels <image.json> | sync-labels | postgres-version"
         " | pgvector-version | release",
         file=sys.stderr,
