@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 
 import pytest
+
 import release_smoke
+from policy import PolicyError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +68,7 @@ def test_a_manifest_list_is_an_index_too() -> None:
     ],
 )
 def test_an_index_without_exactly_one_platform_image_is_refused(index: object, platform: str, message: str) -> None:
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(PolicyError, match=message):
         release_smoke.platform_digest(index, platform)
 
 
@@ -75,7 +77,7 @@ def test_a_mutable_digest_is_refused() -> None:
     manifests = index["manifests"]
     assert isinstance(manifests, list)
     manifests[1]["digest"] = "latest"
-    with pytest.raises(AssertionError, match="immutable sha256"):
+    with pytest.raises(PolicyError, match="immutable sha256"):
         release_smoke.platform_digest(index, "linux/arm64")
 
 
@@ -84,7 +86,7 @@ def test_an_unattested_image_is_refused() -> None:
     manifests = index["manifests"]
     assert isinstance(manifests, list)
     del manifests[3]
-    with pytest.raises(AssertionError, match="no BuildKit provenance"):
+    with pytest.raises(PolicyError, match="no BuildKit provenance"):
         release_smoke.platform_digest(index, "linux/arm64")
     assert release_smoke.platform_digest(index, "linux/amd64") == AMD64
 
@@ -98,7 +100,7 @@ def test_a_smoke_job_that_downloads_after_it_runs_is_refused() -> None:
     # The fault of v19.0.3: the image was never downloaded before smoke-image.sh looked for it.
     pull = WORKFLOW[WORKFLOW.index("      # docker run used to download") : WORKFLOW.index("      - name: Smoke-test the published image")]
     reordered = WORKFLOW.replace(pull, "") + "\n" + pull
-    with pytest.raises(AssertionError, match="before it runs the smoke script"):
+    with pytest.raises(PolicyError, match="before it runs the smoke script"):
         release_smoke.check_workflow(reordered)
 
 
@@ -112,7 +114,7 @@ def test_the_release_before_the_smoke_job_is_refused() -> None:
     # The release as it was: publish only, so nothing ever started the published images.
     old = _without_smoke_job(WORKFLOW)
     assert "\n  smoke:\n" not in old
-    with pytest.raises(AssertionError, match="one job with `needs: publish`"):
+    with pytest.raises(PolicyError, match="one job with `needs: publish`"):
         release_smoke.check_workflow(old)
 
 
@@ -150,14 +152,14 @@ def test_the_release_before_the_smoke_job_is_refused() -> None:
 )
 def test_a_weakened_release_smoke_is_refused(old: str, new: str, message: str) -> None:
     assert old in WORKFLOW
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(PolicyError, match=message):
         release_smoke.check_workflow(WORKFLOW.replace(old, new))
 
 
 def test_a_release_without_jobs_or_publish_is_refused() -> None:
-    with pytest.raises(AssertionError, match="no jobs"):
+    with pytest.raises(PolicyError, match="no jobs"):
         release_smoke.check_workflow("name: x\n")
-    with pytest.raises(AssertionError, match="job named publish"):
+    with pytest.raises(PolicyError, match="job named publish"):
         release_smoke.check_workflow(WORKFLOW.replace("\n  publish:\n", "\n  release:\n"))
 
 

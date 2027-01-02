@@ -24,8 +24,10 @@ The Dockerfile is the lock file:
 - pgvector, by release tag, checked against that tag's commit during the build. A moved tag fails
   the build.
 
-`just check` refuses a Dockerfile that drops either pin, leaves the base, or adds a second build
-stage or layer. The base's PostgreSQL release is in the version: `v18.6.0` is PostgreSQL 18.6, and
+`just check` refuses a Dockerfile that drops either pin or leaves the base. It is an allowlist: `FROM`,
+`ARG PGVECTOR_VERSION=`, `ARG PGVECTOR_COMMIT=`, one `RUN` with exactly the pgvector build's steps, the bare
+`ARG`s `BUILD_DATE`, `VCS_REF` and `VERSION`, then `LABEL`s with known keys. The two `io.groovemap.pgvector.*`
+labels must take their values from the pins. The base's PostgreSQL release is in the version: `v18.6.0` is PostgreSQL 18.6, and
 the last number is this repository's own revision for that release (a base digest or pgvector bump).
 
 ## Release lines
@@ -38,14 +40,16 @@ Two PostgreSQL majors are maintained, each from its own branch:
 | `v18.x.y` | `release/18` (this branch) | `postgres:18-alpine` |
 
 `release/18` is for servers still on PostgreSQL 18, including a rollback target kept from before an
-upgrade, so they keep getting base updates. Dependabot reads its configuration only from `main`:
+upgrade, so they keep getting base updates; it is supported until 2027-03-31. Dependabot reads its configuration only from `main`:
 the `target-branch: release/18` entry in `main`'s `.github/dependabot.yml` raises this branch's base
 bumps, and this branch's copy of that file has no effect. That entry covers the base image only:
 other dependency updates here are made by hand. Neither line changes major by a bump. A major move
 needs `pg_upgrade`: that includes moving a server from a v18 release to a v19 one, and putting a new
 major on either branch.
 
-Both branches run CI on pushes and pull requests. The weekly scheduled CI run covers `main` only.
+Both branches run CI on pushes and pull requests. GitHub runs the weekly scheduled CI run from
+`main` only. Besides `main`'s own pins it checks this branch's pgvector pin, against the newest pgvector 0.8
+release (this line stays on 0.8: a database updated to 1.0 cannot be downgraded), until 2027-03-31.
 Branch protection is not set in this repository:
 [groovemap-music/infra](https://github.com/groovemap-music/infra) manages it
 (`tofu/repositories.tf`).

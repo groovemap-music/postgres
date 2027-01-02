@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- `v18.x.y` is supported until 2027-03-31; the README's "Release lines" says so. Until then `main`'s weekly
+  CI run also checks this branch's pgvector pin against the newest pgvector 0.8 release.
+- The Dockerfile check is the allowlist `main` has: one instruction sequence, exactly the pgvector build's
+  eight `RUN` steps, `LABEL`s with known keys, and the pins read by the same parser. Before, an added `wget`,
+  `ENV` or `ENTRYPOINT`, a second name on an `ARG`, or a second, lower-case `ARG PGVECTOR_COMMIT` passed
+  `just check`. Parser directives other than the pinned `# syntax=` and hidden line separators are
+  refused, because BuildKit and the check could read them differently.
+- `just check` refuses an `io.groovemap.pgvector.version` or `io.groovemap.pgvector.commit` label that does
+  not take its value from `PGVECTOR_VERSION` or `PGVECTOR_COMMIT`.
+- The policy gates (`image_inputs.py`, `release_smoke.py`) no longer use Python `assert`, so `python -O` or
+  `PYTHONOPTIMIZE=1` cannot turn them off, and a refusal prints `error: <reason>` and exits 1 instead of a
+  traceback. A test refuses a new `assert` in `scripts/`.
+
 ## v18.7.1
 
 **Before you upgrade** (existing v18.7.0 databases; a new database needs nothing). PostgreSQL stays
