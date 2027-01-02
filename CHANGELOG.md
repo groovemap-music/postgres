@@ -236,6 +236,44 @@ v19.0.5, the first release anyone can pull; the entries below are what it change
   image's binaries) and checks text order, amcheck and, from the released v18.6.1 image, pgvector rows
   and HNSW results: all unchanged, so no REINDEX is needed.
 
+## v18.7.1
+
+Cut from `release/18`, not from `main` (PostgreSQL 19). Recorded here so `main`'s changelog check, which
+requires an entry for every release tag, stays green. The full entry is on `release/18`.
+
+**Before you upgrade** (existing v18.7.0 databases; a new database needs nothing). PostgreSQL stays
+18.7 and pgvector stays 0.8.7, so there is no `pg_upgrade` and no `ALTER EXTENSION vector UPDATE`. In
+this order:
+
+1. Back up first (`pg_dumpall`, or a copy of the stopped data directory).
+2. Pin the v18.7.1 index digest, not the tag, swap the image and restart the container. The data
+   directory is read as it is: the base is still Alpine (musl) with the libc `en_US.UTF-8` collation.
+3. No `REINDEX` is needed. CI's collation proof passed for each of the two base bumps (0115267 to
+   160c9d7, 160c9d7 to 8b91ad9): text order unchanged and amcheck clean.
+
+**Going back:** pin the v18.7.0 index digest again and restart. Nothing in this release changes the
+data directory or the extension version, so the older image reads it unchanged. If something did go
+wrong, restore the backup from step 1 under v18.7.0.
+
+- Base bumped twice since v18.7.0, to postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+  (from 0115267ab5a5, through 160c9d7): the v18 line was outside the 14-day base window the README
+  promises, because v18.7.0 (2026-11-30) was still the newest release while these two merged. pgvector
+  v0.8.7 is unchanged.
+- The release now starts the image it publishes. `release.yml` gains a `smoke` job that downloads the
+  published image and the base it was built on, and runs `scripts/smoke-image.sh` against the exact
+  digest on a native runner; a failure fails the release. It can also be run by hand on a published tag
+  (`workflow_dispatch`, read-only: it builds and publishes nothing). `just lint` refuses a `release.yml`
+  that weakens it (`scripts/release_smoke.py`). This line publishes `linux/amd64`, as v18.7.0 did.
+- `scripts/smoke-image.sh` is the stronger script this branch has: it waits for the server over TCP and fails
+  on a timeout (the init-time server answers only on the unix socket), asserts the installed pgvector
+  version, that an HNSW index is used and returns the same rows as an exact scan (for `vector` and
+  `halfvec`), that `pg_stat_statements` records ordinary statements, that the image is the pinned base
+  plus exactly one layer with the base's config, and that no `.pgvector-build-deps` package is left (the
+  old check named `clang-21`, but the build installs `clang22`). It never downloads an image itself
+  unless it builds one; the release downloads them in named steps.
+- Not backported: the once-per-run CI build, the weekly currency jobs and the base labels. Their
+  absence is a gap on this line, not a decision.
+
 ## v18.7.0
 
 Cut on 2026-11-30 from `release/18`, not from `main` (which had moved to PostgreSQL 19 and released
