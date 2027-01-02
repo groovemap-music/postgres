@@ -429,6 +429,30 @@ def check_labels(dockerfile: str, inputs: ImageInputs, license_expression: str) 
     for key, want in inputs.base_labels.items():
         have = found.get(key)
         if have != want:
+# One word of a LABEL as written, quotes and escapes kept: BuildKit expands `${NAME}` bare or in double
+# quotes, but not in single quotes or after a backslash, which `labels` (shlex) cannot tell apart.
+LABEL_WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\])+""")
+PGVECTOR_LABELS = {"io.groovemap.pgvector.version": "PGVECTOR_VERSION", "io.groovemap.pgvector.commit": "PGVECTOR_COMMIT"}
+
+
+def check_pgvector_labels(dockerfile: str) -> None:
+    """The pgvector labels take their values from the ARGs the RUN builds, so they cannot name another release or commit.
+
+    A written-out value is refused even while it equals the pin: the next bump, or a `--build-arg`, would
+    leave it behind.
+    """
+    found = labels(dockerfile)
+    words = [word for keyword, arguments in instructions(dockerfile) if keyword == "LABEL" for word in LABEL_WORD.findall(arguments)]
+    for key, name in PGVECTOR_LABELS.items():
+        accepted = {f"{key}={value}" for value in (f'"${{{name}}}"', f"${{{name}}}", f'"${name}"', f"${name}")}
+        if key not in found:
+            raise PolicyError(f'the image must carry LABEL {key}="${{{name}}}", the pgvector pin it was built from')
+        if not accepted.intersection(words):
+            raise PolicyError(
+                f'LABEL {key} must be written {key}="${{{name}}}", so it names the pgvector the RUN builds; found the value {found[key]!r}'
+            )
+
+
             raise PolicyError(
                 f"LABEL {key} is {have!r}, but the FROM line pins {inputs.base_reference} (Dependabot bumps only the FROM line): "
                 f"run `{SYNC_COMMAND}` to set it to {want!r}"
@@ -465,12 +489,18 @@ def sync_labels(dockerfile: str) -> str:
 def check_image_labels(image: dict[str, Any], inputs: ImageInputs, license_expression: str) -> str:
     """A summary line if a built image (one `docker image inspect` entry) carries the labels it should, else a PolicyError.
 
-    The base labels must name the pinned base, the licenses label the project's license, and the
+    The base labels must name the pinned base, the pgvector labels the pinned release and commit, the
+    licenses label the project's license, and the
     created, revision and version labels must not be empty: `just image` passes the commit's time and
     the commit, as the release does.
     """
     found = image["Config"].get("Labels") or {}
-    want = {**inputs.base_labels, LICENSES: license_expression}
+    want = {
+        **inputs.base_labels,
+        LICENSES: license_expression,
+        "io.groovemap.pgvector.version": inputs.pgvector_version,
+        "io.groovemap.pgvector.commit": inputs.pgvector_commit,
+    }
     wrong = [f"{key}={found.get(key)!r} (want {value!r})" for key, value in want.items() if found.get(key) != value]
     empty = [key for key in (CREATED, REVISION, IMAGE_VERSION) if not str(found.get(key) or "").strip()]
     if wrong:
@@ -637,6 +667,7 @@ def current(inputs: ImageInputs, index: bytes, now: datetime | None = None) -> s
     digest = hashlib.sha256(index).hexdigest()
     document = json.loads(index)
     if not (isinstance(document, dict) and document.get("mediaType") in INDEX_TYPES):
+    check_pgvector_labels(dockerfile)
         raise PolicyError(f"{inputs.base_repository}:{inputs.base_tag} is not a multi-platform index; a release publishes {', '.join(PLATFORMS)}")
     builds: dict[str, dict[str, str]] = {}
     for entry in document.get("manifests", []):

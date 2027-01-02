@@ -346,6 +346,45 @@ def test_a_dependabot_from_bump_and_the_label_sync_still_pass() -> None:
     image_inputs.check_labels(synced, image_inputs.parse(synced), "MIT")
 
 
+VERSION_LABEL = 'io.groovemap.pgvector.version="${PGVECTOR_VERSION}"'
+COMMIT_LABEL = 'io.groovemap.pgvector.commit="${PGVECTOR_COMMIT}"'
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # A written-out value: another release or commit, and the pinned ones, which the next bump would leave behind.
+        (COMMIT_LABEL, f'io.groovemap.pgvector.commit="{"f" * 40}"'),
+        (COMMIT_LABEL, f'io.groovemap.pgvector.commit="{image_inputs.parse(DOCKERFILE).pgvector_commit}"'),
+        (VERSION_LABEL, 'io.groovemap.pgvector.version="v0.0.1"'),
+        (VERSION_LABEL, f"io.groovemap.pgvector.version={image_inputs.parse(DOCKERFILE).pgvector_version}"),
+        # Another argument, or the right one with something around it.
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="${VCS_REF}"'),
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="${PGVECTOR_VERSION}"'),
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="${PGVECTOR_COMMIT}-x"'),
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="${PGVECTOR_COMMIT:+other}"'),
+        # BuildKit does not expand these, so the image would carry the text itself.
+        (COMMIT_LABEL, "io.groovemap.pgvector.commit='${PGVECTOR_COMMIT}'"),
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="\\${PGVECTOR_COMMIT}"'),
+        (COMMIT_LABEL, "io.groovemap.pgvector.commit='${PGVECTOR_COMMIT}' org.opencontainers.image.title='" + COMMIT_LABEL + "'"),
+        # No label at all.
+        (" \\\n      " + COMMIT_LABEL, ""),
+    ],
+)
+def test_a_pgvector_label_that_is_not_the_pin_is_refused(old: str, new: str) -> None:
+    assert old in DOCKERFILE
+    mutated = DOCKERFILE.replace(old, new)
+    if new.count("image.title"):
+        mutated = mutated.replace('LABEL org.opencontainers.image.title="groovemap-postgres" \\\n      ', "LABEL ")
+    with pytest.raises(PolicyError, match=r"LABEL io\.groovemap\.pgvector\.(version|commit)"):
+        image_inputs.check(ROOT, mutated)
+
+
+@pytest.mark.parametrize("value", ['"${PGVECTOR_COMMIT}"', "${PGVECTOR_COMMIT}", '"$PGVECTOR_COMMIT"', "$PGVECTOR_COMMIT"])
+def test_a_pgvector_label_may_reference_the_pin_in_any_form_buildkit_expands(value: str) -> None:
+    image_inputs.check_pgvector_labels(DOCKERFILE.replace(COMMIT_LABEL, f"io.groovemap.pgvector.commit={value}"))
+
+
 def test_a_lowercase_instruction_is_read_like_an_uppercase_one() -> None:
     assert ("RUN", "true") in image_inputs.instructions("# c\nrun \\\n  # inner\n  true\n")
 
@@ -688,6 +727,8 @@ def test_a_compound_license_is_a_cyclonedx_expression() -> None:
 def _labelled(**overrides: str) -> dict[str, object]:
     found = {
         **INPUTS.base_labels,
+        "io.groovemap.pgvector.version": INPUTS.pgvector_version,
+        "io.groovemap.pgvector.commit": INPUTS.pgvector_commit,
         "org.opencontainers.image.licenses": "MIT",
         "org.opencontainers.image.created": "2026-12-24T12:00:00+00:00",
         "org.opencontainers.image.revision": "a" * 40,
@@ -722,6 +763,8 @@ def test_a_built_image_with_its_labels_is_accepted() -> None:
         (_labelled(**{"org.opencontainers.image.created": "", "org.opencontainers.image.revision": ""}), "created, .*revision labels are empty"),
         (_labelled(**{"org.opencontainers.image.base.digest": "sha256:" + "0" * 64}), r"base\.digest='sha256:0{64}'"),
         (_labelled(**{"org.opencontainers.image.licenses": "MIT AND PostgreSQL"}), "licenses='MIT AND PostgreSQL'"),
+        (_labelled(**{"io.groovemap.pgvector.commit": "f" * 40}), "pgvector.commit='f{40}'"),
+        (_labelled(**{"io.groovemap.pgvector.version": "v0.0.1"}), r"pgvector\.version='v0\.0\.1'"),
         ({"Config": {"Labels": None}}, "do not match"),
     ],
 )

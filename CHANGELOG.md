@@ -12,6 +12,10 @@
   redirect into `/docker-entrypoint-initdb.d` all passed `just check`. Any other command, separator,
   redirect, substitution or changed argument is refused, and the error names the Dockerfile line and the step.
 - The same check now holds the whole Dockerfile to one instruction sequence (`FROM`, `ARG PGVECTOR_VERSION=`,
+- `just check` refuses an `io.groovemap.pgvector.version` or `io.groovemap.pgvector.commit` label that
+  does not take its value from `PGVECTOR_VERSION` or `PGVECTOR_COMMIT`, and the smoke test holds the built
+  image's two labels to the pins. Before, a written-out label could name another pgvector commit than the
+  one the image was built from.
   `ARG PGVECTOR_COMMIT=`, the `RUN`, the bare `ARG`s `BUILD_DATE`, `VCS_REF` and `VERSION`, then `LABEL`s with
   known keys) and reads the pins with the same parser the `RUN` check uses. Before, a second name on an `ARG`
   (`ARG VERSION=1 MAKEFLAGS=--eval=...`) reached the build's environment, and a lower-case, indented or
