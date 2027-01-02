@@ -10,8 +10,23 @@
   A branch or pin that cannot be read fails the job. After 2027-03-31, when v18 support ends, the step says
   so and compares nothing. `just release-18-pgvector-current` runs it locally.
 
+- `just bump-baseline vX.Y.Z` pins a published release in `baseline/Dockerfile` by the index digest the
+  registry serves and names it in the README's commands. It downloads no image and refuses a tag without one.
+- `just collation-proof` runs a second time from v19.0.3, the last release with pgvector 0.8.7
+  (`baseline/pgvector-0.8/Dockerfile`), and fails if that run updates nothing.
+
+### Changed
+
+- The README starts with using the image and says that only exact `vX.Y.Z` tags exist. The pin rules, the
+  development checks and the release steps moved to `docs/pins.md`, `docs/development.md` and `docs/releasing.md`.
+- The collation proof's baseline is v19.0.5. Dependabot checks it every weekday instead of every Monday.
+
 ### Fixed
 
+- The README's commands name a published release, the one `baseline/Dockerfile` pins. Before, preparing a release
+  rewrote them to a version that did not exist yet and called it current. `just check` refuses a README that
+  differs from the baseline, and a new version while the baseline is behind the last published release;
+  `just bump-postgres` no longer edits the README.
 - `just check` refuses an `io.groovemap.pgvector.version` or `io.groovemap.pgvector.commit` label that
   does not take its value from `PGVECTOR_VERSION` or `PGVECTOR_COMMIT`, and the smoke test holds the built
   image's two labels to the pins. Before, a written-out label could name another pgvector commit than the

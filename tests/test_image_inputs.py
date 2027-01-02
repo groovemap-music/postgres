@@ -540,6 +540,7 @@ def test_the_baseline_is_the_released_image_pinned_by_index_digest() -> None:
     reference = image_inputs.released(RELEASED)
     assert re.fullmatch(r"ghcr\.io/groovemap-music/postgres:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", reference)
     assert image_inputs.main(["released"]) == 0
+    assert image_inputs.main(["released-pgvector-0.8"]) == 0
 
 
 @pytest.mark.parametrize(

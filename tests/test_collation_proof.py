@@ -45,7 +45,13 @@ esac
 
 
 def _proof(
-    tmp_path: Path, *, vector: bool = True, ext_after: str = "0.8.7 0.8.7", ext_before: str = "0.8.6 0.8.7", baseline: str | None = "baseline:old"
+    tmp_path: Path,
+    *,
+    vector: bool = True,
+    ext_after: str = "0.8.7 0.8.7",
+    ext_before: str = "0.8.6 0.8.7",
+    baseline: str | None = "baseline:old",
+    require_change: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     fake = tmp_path / "fake"
     (fake / "bin").mkdir(parents=True)
@@ -65,6 +71,9 @@ def _proof(
         "COLLATION_PROOF_DIR": str(tmp_path / "out"),
     }
     env.pop("BASELINE_IMAGE", None)
+    env.pop("REQUIRE_PGVECTOR_CHANGE", None)
+    if require_change:
+        env["REQUIRE_PGVECTOR_CHANGE"] = "1"
     if baseline:
         env["BASELINE_IMAGE"] = baseline
     assert BASH
@@ -122,3 +131,30 @@ def test_the_default_baseline_is_the_released_image_pinned_in_the_repo(tmp_path:
     started = [line for line in (fake / "calls").read_text().splitlines() if line.startswith("run --detach")]
     assert started[0].endswith(f" {released}")
     assert "@sha256:" in released
+
+
+def test_a_run_that_must_change_pgvector_passes_when_it_does(tmp_path: Path) -> None:
+    result, _ = _proof(tmp_path, require_change=True)
+    assert result.returncode == 0, result.stderr
+    assert "vector extension: 0.8.6 -> 0.8.7" in result.stdout
+
+
+def test_a_run_that_must_change_pgvector_fails_on_the_same_version(tmp_path: Path) -> None:
+    result, _ = _proof(tmp_path, ext_before="0.8.7 0.8.7", require_change=True)
+    assert result.returncode == 1
+    assert "FAIL: baseline:old already has pgvector 0.8.7" in result.stderr
+
+
+def test_a_run_that_must_change_pgvector_fails_without_pgvector(tmp_path: Path) -> None:
+    result, _ = _proof(tmp_path, vector=False, require_change=True)
+    assert result.returncode == 1
+    assert "FAIL: baseline:old ships no pgvector" in result.stderr
+
+
+def test_the_recipe_proves_the_newest_release_and_the_update_from_pgvector_0_8() -> None:
+    recipe = (ROOT / "Justfile").read_text().split("\ncollation-proof:\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    assert [line.strip().endswith("bash scripts/collation-proof.sh") for line in recipe] == [True, True]
+    assert "BASELINE_IMAGE" not in recipe[0]
+    assert "image_inputs.py released-pgvector-0.8" in recipe[1]
+    assert "REQUIRE_PGVECTOR_CHANGE=1" in recipe[1]
+    assert image_inputs.released((ROOT / image_inputs.PGVECTOR_08_FILE).read_text()).startswith("ghcr.io/groovemap-music/postgres:v19.0.3@sha256:")

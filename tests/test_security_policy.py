@@ -11,6 +11,7 @@ import image_inputs
 ROOT = Path(__file__).resolve().parents[1]
 SECURITY = ROOT / "SECURITY.md"
 README = (ROOT / "README.md").read_text()
+PINS = (ROOT / "docs/pins.md").read_text()
 CI = (ROOT / ".github/workflows/ci.yml").read_text()
 RELEASE = (ROOT / ".github/workflows/release.yml").read_text()
 DEPENDABOT = (ROOT / ".github/dependabot.yml").read_text()
@@ -62,8 +63,8 @@ def test_a_pgvector_security_release_has_a_target() -> None:
     assert "follows a pgvector security release within 14 days, counted from the pgvector release that fixes" in policy
 
 
-def test_the_base_rebuild_window_is_the_readmes() -> None:
-    assert WINDOW.findall(_policy()) == WINDOW.findall(_section(README, "How long a base rebuild may wait")) == ["14"]
+def test_the_base_rebuild_window_is_the_docs() -> None:
+    assert WINDOW.findall(_policy()) == WINDOW.findall(_section(PINS, "How long a base rebuild may wait")) == ["14"]
 
 
 def test_the_automation_it_names_exists() -> None:

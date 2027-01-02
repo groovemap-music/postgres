@@ -11,6 +11,8 @@
   release/18's Dependabot entry lives in main's .github/dependabot.yml.
 - The Dockerfile is the lock file: the base by manifest digest, pgvector by tag and commit.
   `just check` refuses a loosened pin.
+- README.md names the published release `baseline/Dockerfile` pins, never the next one: `just bump-baseline`
+  moves both after a release, and a release commit leaves both alone (`docs/releasing.md`).
 - Run `just check` before proposing a change, and `just image` plus `just collation-proof` for any
   change to the Dockerfile.
 - Tagging, publishing and releasing need operator approval. Publication happens only through the

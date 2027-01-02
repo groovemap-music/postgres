@@ -1,10 +1,9 @@
-"""The README shows how to pull, run, compose and verify the current release, and cannot go stale."""
+"""The README shows how to pull, run, compose and verify a published release, and cannot go stale."""
 
 from __future__ import annotations
 
 import re
 import subprocess
-import tomllib
 from typing import TYPE_CHECKING
 
 import pytest
@@ -20,13 +19,16 @@ if TYPE_CHECKING:
 ROOT = readme_usage.ROOT
 README = (ROOT / "README.md").read_text()
 WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text()
-VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-TAG = f"v{VERSION}"
+BASELINE = (ROOT / "baseline/Dockerfile").read_text()
+TAG = readme_usage.named_tag(README)
+MAJOR, MINOR, REVISION = readme_usage.release_version(TAG)
+VERSION = TAG.removeprefix("v")
+NEXT = f"{MAJOR}.{MINOR}.{REVISION + 1}"
 TAGS = ["v18.6.0", "v18.7.0", "v19.0.0", "v19.0.1", TAG]
 
 
 def test_the_readme_names_the_current_release() -> None:
-    assert readme_usage.check(README, VERSION, WORKFLOW, TAGS) == TAG
+    assert readme_usage.check(README, BASELINE, VERSION, WORKFLOW, TAGS) == TAG
 
 
 def test_the_repository_passes_against_its_own_tags() -> None:
@@ -36,29 +38,53 @@ def test_the_repository_passes_against_its_own_tags() -> None:
 def test_the_readme_before_this_check_showed_no_tag() -> None:
     before = README.split("## Using it", 1)[0] + "## Using it\n\nA server running this image needs:\n"
     with pytest.raises(PolicyError, match=re.escape("names no ghcr.io/groovemap-music/postgres:<tag>")):
-        readme_usage.check(before, VERSION, WORKFLOW, TAGS)
+        readme_usage.check(before, BASELINE, VERSION, WORKFLOW, TAGS)
 
 
-def test_a_release_that_left_the_readme_behind_fails() -> None:
-    major, minor, revision = readme_usage.release_version(TAG)
-    released = f"v{major}.{minor}.{revision + 1}"
-    with pytest.raises(PolicyError, match=f"but pyproject.toml's version is {major}.{minor}.{revision + 1}"):
-        readme_usage.check(README, released.removeprefix("v"), WORKFLOW, [*TAGS, released])
-    with pytest.raises(PolicyError, match=f"but {released} is released"):
-        readme_usage.check(README, VERSION, WORKFLOW, [*TAGS, released])
+def test_the_readme_is_true_before_during_and_after_a_release() -> None:
+    # Prepared, then tagged (the release workflow runs this check on the tag before its image exists): same answer.
+    assert readme_usage.check(README, BASELINE, NEXT, WORKFLOW, TAGS) == TAG
+    assert readme_usage.check(README, BASELINE, NEXT, WORKFLOW, [*TAGS, f"v{NEXT}"]) == TAG
+    # Published and pinned: the baseline moves (Dependabot), and the README must follow it.
+    moved = BASELINE.replace(f":{TAG}@", f":v{NEXT}@")
+    with pytest.raises(PolicyError, match=f"pins v{NEXT}; run: just bump-baseline v{NEXT}"):
+        readme_usage.check(README, moved, NEXT, WORKFLOW, [*TAGS, f"v{NEXT}"])
+    assert readme_usage.check(README.replace(TAG, f"v{NEXT}"), moved, NEXT, WORKFLOW, [*TAGS, f"v{NEXT}"]) == f"v{NEXT}"
 
 
-def test_a_release_change_names_the_tag_it_is_about_to_cut() -> None:
-    major, minor, revision = readme_usage.release_version(TAG)
-    upcoming = f"{major}.{minor}.{revision + 1}"
-    assert readme_usage.check(README.replace(TAG, f"v{upcoming}"), upcoming, WORKFLOW, TAGS) == f"v{upcoming}"
+def test_the_readme_cannot_name_a_release_before_it_is_published() -> None:
+    with pytest.raises(PolicyError, match=f"names .*:v{NEXT}, but baseline/Dockerfile pins {TAG}"):
+        readme_usage.check(README.replace(TAG, f"v{NEXT}"), BASELINE, NEXT, WORKFLOW, [*TAGS, f"v{NEXT}"])
+
+
+def test_the_next_release_cannot_be_prepared_while_the_baseline_is_behind() -> None:
+    after = f"{MAJOR}.{MINOR}.{REVISION + 2}"
+    with pytest.raises(PolicyError, match=f"v{NEXT} was released before {after}; run: just bump-baseline v{NEXT}"):
+        readme_usage.check(README, BASELINE, after, WORKFLOW, [*TAGS, f"v{NEXT}"])
+
+
+def test_an_unusable_release_is_neither_named_nor_waited_for() -> None:
+    tags = ["v19.0.3", "v19.0.4", "v19.0.5"]
+    assert readme_usage.previous_release(tags, "19.0.5") == "v19.0.3"
+    baseline = BASELINE.replace(f":{TAG}@", ":v19.0.4@")
+    with pytest.raises(PolicyError, match=r"pins v19\.0\.4, which must not be used"):
+        readme_usage.published_tag(baseline, "19.0.5", tags)
+    with pytest.raises(PolicyError, match="the repository has no such tag"):
+        readme_usage.published_tag(BASELINE, VERSION, ["v18.6.0"])
 
 
 def test_another_majors_tags_do_not_count() -> None:
-    major = readme_usage.release_version(TAG)[0]
-    assert readme_usage.check(README, VERSION, WORKFLOW, [*TAGS, f"v{major + 1}.0.0", f"v{major - 1}.99.0"]) == TAG
-    assert readme_usage.newest_tag(["v1.2.3", "v1.10.0", "v1.9.9", "v2.0.0", "nightly", "v1.11"], 1) == "v1.10.0"
-    assert readme_usage.newest_tag(["v2.0.0"], 1) is None
+    assert readme_usage.check(README, BASELINE, VERSION, WORKFLOW, [*TAGS, f"v{MAJOR + 1}.0.0", f"v{MAJOR - 1}.99.0"]) == TAG
+    assert readme_usage.previous_release(["v1.2.3", "v1.10.0", "v1.9.9", "v1.11.0", "v2.0.0", "nightly", "v1.11"], "1.11.0") == "v1.10.0"
+    assert readme_usage.previous_release(["v1.0.0"], "2.0.0") is None
+
+
+def test_the_readme_puts_using_the_image_first_and_says_only_exact_tags_exist() -> None:
+    headings = re.findall(r"^## (.+)$", README, re.MULTILINE)
+    assert headings[0] == "Using it"
+    first = README.split("## Using it\n", 1)[1].split("```", 1)[0]
+    assert "one exact tag, `vX.Y.Z`" in first
+    assert "no `latest`, no `19`" in first
 
 
 @pytest.mark.parametrize(
@@ -80,7 +106,7 @@ def test_another_majors_tags_do_not_count() -> None:
 def test_each_command_is_required(old: str, new: str, message: str) -> None:
     assert old in README
     with pytest.raises(PolicyError, match=message):
-        readme_usage.check(README.replace(old, new, 1), VERSION, WORKFLOW, TAGS)
+        readme_usage.check(README.replace(old, new, 1), BASELINE, VERSION, WORKFLOW, TAGS)
 
 
 def test_the_signer_is_the_workflow_release_yml_calls() -> None:
@@ -88,14 +114,14 @@ def test_the_signer_is_the_workflow_release_yml_calls() -> None:
         "groovemap-music/automation/.github/workflows/reusable-release.yml", "groovemap-music/other/.github/workflows/reusable-release.yml"
     )
     with pytest.raises(PolicyError, match="--signer-workflow groovemap-music/other/"):
-        readme_usage.check(README, VERSION, moved, TAGS)
+        readme_usage.check(README, BASELINE, VERSION, moved, TAGS)
     with pytest.raises(PolicyError, match="found 0"):
         readme_usage.signer_workflow("jobs: {}\n")
 
 
 def test_a_tag_that_is_not_a_release_fails() -> None:
     with pytest.raises(PolicyError, match=re.escape("vMAJOR.MINOR.REVISION, not 'latest'")):
-        readme_usage.check(README.replace(TAG, "latest"), VERSION, WORKFLOW, TAGS)
+        readme_usage.check(README.replace(TAG, "latest"), BASELINE, VERSION, WORKFLOW, TAGS)
 
 
 def _repo(tmp_path: Path, *setup: list[str]) -> Path:

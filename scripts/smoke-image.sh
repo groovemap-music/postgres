@@ -81,7 +81,7 @@ have_postgres="$(docker exec "${container}" psql -U postgres -d groovemap -Atc '
 if [[ "${have_postgres}" != "${want_postgres}" ]]; then
     echo "the image runs PostgreSQL ${have_postgres}, but pyproject's version says ${want_postgres}" >&2
     if [[ "${have_postgres%%.*}" == "${want_postgres%%.*}" ]]; then
-        echo "run: just bump-postgres ${have_postgres}   (sets the version, uv.lock, README.md and a CHANGELOG.md entry)" >&2
+        echo "run: just bump-postgres ${have_postgres}   (sets the version, uv.lock and a CHANGELOG.md entry)" >&2
     else
         echo "PostgreSQL ${have_postgres%%.*} is another major: a move between majors is a pg_upgrade migration, not a version bump (just collation-proof)" >&2
     fi
