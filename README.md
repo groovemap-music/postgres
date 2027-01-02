@@ -67,7 +67,7 @@ one. A red `base-current` means a rebuild is waiting: merge the open Dependabot 
 digest by hand, then release it. It compares with the newest build, so a second rebuild keeps it red
 rather than starting the wait again. It checks main's pin; cutting the release is still the
 operator's step. `just lint` refuses a `ci.yml` without it. `release/18` keeps the same window for
-`postgres:18-alpine` through its own Dependabot entry; the scheduled run covers `main` only.
+`postgres:18-alpine` through its own Dependabot entry; `base-current` covers `main` only.
 
 ## A Dependabot bump to a new PostgreSQL minor
 
@@ -102,10 +102,15 @@ reaches a Dependabot ecosystem. The weekly scheduled CI run checks both, read-on
   `PGVECTOR_COMMIT` (for an annotated tag, the commit its `^{}` line names). A red
   `pgvector-current` means a pgvector bump is waiting: set both `ARG`s, run `just image` and
   `just collation-proof`, and release it as the next revision.
+- The same job then checks `release/18`'s pin (`just release-18-pgvector-current` locally), because
+  GitHub runs schedules from `main` only. It fetches that branch and compares its pin with the newest
+  pgvector 0.8 release only: v18 stays on 0.8, since a database updated to 1.0 cannot be downgraded. It
+  fails for the same reasons, and when the branch or its pin cannot be read. After 2027-03-31, when v18
+  support ends, it compares nothing and says so.
 - `syntax-current` (`just syntax-current` locally) reads the index `docker/dockerfile:1` points to
   and fails while the `# syntax=` line pins any other build, naming both digests.
 
-`just lint` refuses a `ci.yml` without either job.
+`just lint` refuses a `ci.yml` without these checks.
 
 ## Release lines
 
@@ -124,7 +129,8 @@ entry covers the base image only: other dependency updates on `release/18` are m
 Neither line changes major by a bump. A major move needs `pg_upgrade`: that includes moving a
 server from a v18 release to a v19 one, and putting a new major on either branch.
 
-Both branches run CI on pushes and pull requests. The weekly scheduled CI run covers `main` only.
+Both branches run CI on pushes and pull requests. The weekly scheduled CI run covers `main`, and
+`release/18`'s pgvector pin (see "Pins Dependabot cannot see").
 Branch protection is not set in this repository:
 [groovemap-music/infra](https://github.com/groovemap-music/infra) manages it
 (`tofu/repositories.tf`).

@@ -88,6 +88,10 @@ base-current:
 pgvector-current:
     GIT_TERMINAL_PROMPT=0 git ls-remote --tags https://github.com/pgvector/pgvector.git | uv run python scripts/image_inputs.py pgvector-current
 
+# Network, anonymous: the same for the pin on origin's release/18 (fetched), against pgvector 0.8 releases only, until v18's support ends (CI runs it weekly).
+release-18-pgvector-current:
+    GIT_TERMINAL_PROMPT=0 git ls-remote --tags https://github.com/pgvector/pgvector.git | uv run python scripts/image_inputs.py release-18-pgvector-current
+
 # Network, read-only: fails unless the `# syntax=` line pins the build docker/dockerfile:1 points to now (CI runs it weekly).
 syntax-current:
     docker buildx imagetools inspect --raw "$(uv run python scripts/image_inputs.py syntax-tag)" | uv run python scripts/image_inputs.py syntax-current

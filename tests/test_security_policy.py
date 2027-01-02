@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import image_inputs
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SECURITY = ROOT / "SECURITY.md"
@@ -50,6 +52,9 @@ def test_the_18_lines_support_end_is_the_readmes() -> None:
     policy = _section(_policy(), "Supported versions")
     assert SUPPORT_END.findall(policy) == SUPPORT_END.findall(_section(README, "Release lines")) == ["2027-03-31"]
     assert "| `v18.x.y` | `release/18` | `postgres:18-alpine` | until 2027-03-31 |" in policy
+    # The weekly check of release/18's pgvector pin stops after the same day.
+    assert image_inputs.RELEASE_18_SUPPORT_END.isoformat() == "2027-03-31"
+    assert "checks `release/18` until 2027-03-31" in " ".join(_section(_policy(), "How a fix reaches a release").split())
 
 
 def test_a_pgvector_security_release_has_a_target() -> None:

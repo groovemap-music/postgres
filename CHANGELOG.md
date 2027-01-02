@@ -2,8 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- The weekly `Pinned pgvector is the newest release` job also checks the pgvector pin on `release/18`,
+  which it fetches, against the newest pgvector 0.8 release. Before, it compared `main`'s pin only, so a
+  pgvector fix for `v18.x.y` would have gone unnoticed although `SECURITY.md` promises it within 14 days.
+  A branch or pin that cannot be read fails the job. After 2027-03-31, when v18 support ends, the step says
+  so and compares nothing. `just release-18-pgvector-current` runs it locally.
+
 ### Fixed
 
+- `just check` refuses an `io.groovemap.pgvector.version` or `io.groovemap.pgvector.commit` label that
+  does not take its value from `PGVECTOR_VERSION` or `PGVECTOR_COMMIT`, and the smoke test holds the built
+  image's two labels to the pins. Before, a written-out label could name another pgvector commit than the
+  one the image was built from.
 - `SECURITY.md` states the two dates it left blank: `v18.x.y` is supported until 2027-03-31 (the README's
   "Release lines" says so too), and a release follows a pgvector security release within 14 days,
   counted from the pgvector release that fixes the vulnerability.
@@ -12,10 +24,6 @@
   redirect into `/docker-entrypoint-initdb.d` all passed `just check`. Any other command, separator,
   redirect, substitution or changed argument is refused, and the error names the Dockerfile line and the step.
 - The same check now holds the whole Dockerfile to one instruction sequence (`FROM`, `ARG PGVECTOR_VERSION=`,
-- `just check` refuses an `io.groovemap.pgvector.version` or `io.groovemap.pgvector.commit` label that
-  does not take its value from `PGVECTOR_VERSION` or `PGVECTOR_COMMIT`, and the smoke test holds the built
-  image's two labels to the pins. Before, a written-out label could name another pgvector commit than the
-  one the image was built from.
   `ARG PGVECTOR_COMMIT=`, the `RUN`, the bare `ARG`s `BUILD_DATE`, `VCS_REF` and `VERSION`, then `LABEL`s with
   known keys) and reads the pins with the same parser the `RUN` check uses. Before, a second name on an `ARG`
   (`ARG VERSION=1 MAKEFLAGS=--eval=...`) reached the build's environment, and a lower-case, indented or
