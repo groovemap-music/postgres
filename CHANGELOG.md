@@ -2,8 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- The weekly `Pinned pgvector is the newest release` job also checks the pgvector pin on `release/18`,
+  which it fetches, against the newest pgvector 0.8 release. Before, it compared `main`'s pin only, so a
+  pgvector fix for `v18.x.y` would have gone unnoticed although `SECURITY.md` promises it within 14 days.
+  A branch or pin that cannot be read fails the job. After 2027-03-31, when v18 support ends, the step says
+  so and compares nothing. `just release-18-pgvector-current` runs it locally.
+
 ### Fixed
 
+- `just check` refuses an `io.groovemap.pgvector.version` or `io.groovemap.pgvector.commit` label that
+  does not take its value from `PGVECTOR_VERSION` or `PGVECTOR_COMMIT`, and the smoke test holds the built
+  image's two labels to the pins. Before, a written-out label could name another pgvector commit than the
+  one the image was built from.
 - `SECURITY.md` states the two dates it left blank: `v18.x.y` is supported until 2027-03-31 (the README's
   "Release lines" says so too), and a release follows a pgvector security release within 14 days,
   counted from the pgvector release that fixes the vulnerability.
@@ -17,7 +29,10 @@
   (`ARG VERSION=1 MAKEFLAGS=--eval=...`) reached the build's environment, and a lower-case, indented or
   repeated `ARG PGVECTOR_COMMIT` built one commit while the release evidence recorded another. A
   `# escape=` line, any parser directive but the pinned `# syntax=`, carriage returns and other hidden line
-  separators are refused, because BuildKit and the check could read them differently.
+  separators are refused, because BuildKit and the check could read them differently. The check now also
+  refuses Unicode spaces (such as U+00A0): a backslash followed by one continued the line for the check but
+  not for BuildKit. Carriage returns are now also refused in the file on disk: it was read with line endings
+  translated, so a `RUN` step behind `# note<CR>` was a comment to BuildKit and a step to the check.
 - The policy gates (`image_inputs.py`, `release_smoke.py`, `readme_usage.py`, `changelog_check.py`,
   `bump_postgres.py`) no longer use Python `assert`, so `python -O` or `PYTHONOPTIMIZE=1` cannot turn them
   off, and a refusal prints `error: <reason>` and exits 1 instead of a traceback. A test refuses a new

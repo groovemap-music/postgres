@@ -49,7 +49,7 @@ an upstream rebuild reaches this image only through a digest bump:
 1. Dependabot checks the base every Monday, for `main` and for `release/18`, and opens a pull
    request that bumps the digest.
 2. On `main`, the weekly scheduled CI run's `base-current` job fails while the Dockerfile pins any
-   build but the one `postgres:19-alpine` points to now. The scheduled run covers `main` only.
+   build but the one `postgres:19-alpine` points to now. It covers `main` only.
 3. A maintainer merges the bump once `just image` and `just collation-proof` pass, and releases it.
    Tagging needs operator approval.
 
@@ -60,7 +60,9 @@ merge and release it). `release/18` keeps the same window for `postgres:18-alpin
 **pgvector.** pgvector is pinned by release tag and commit and fetched with `git clone`, which no
 Dependabot ecosystem reads. The weekly scheduled CI run's `pgvector-current` job fails while a newer
 pgvector release exists; a maintainer then bumps both pins and releases it. Nothing opens that bump
-automatically.
+automatically. The same job checks `release/18` until 2027-03-31: it fails while a pgvector 0.8 release
+newer than that branch's pin exists, or while the pin cannot be read. It doesn't report a fix that
+pgvector ships only in 1.0 or later, which `v18.x.y` does not move to.
 
 A release of this image follows a pgvector security release within 14 days, counted from the pgvector
 release that fixes the vulnerability.

@@ -317,6 +317,10 @@ def test_the_whole_file_is_an_allowlist(mutated: str) -> None:
         DOCKERFILE.replace("ARG BUILD_DATE\n", "# x\x0cRUN id\nARG BUILD_DATE\n"),
         DOCKERFILE.replace("ARG BUILD_DATE\n", "# x\x85RUN id\nARG BUILD_DATE\n"),
         "\ufeff" + DOCKERFILE,
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "ARG BUILD_DATE=\\\u00a0\nRUN id\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "ARG BUILD_DATE=\\\u2003\nRUN id\n"),
+        DOCKERFILE.replace("ARG BUILD_DATE\n", "ARG BUILD_DATE=\\\u3000\nRUN id\n"),
+        DOCKERFILE.replace("io.groovemap.pgvector.commit=", "io.groovemap.pgvector.commit=\\\u00a0\n", 1),
         DOCKERFILE.replace("ARG VCS_REF\n", "ARG VCS_REF\u200b\n"),
         DOCKERFILE.replace("ARG BUILD_DATE\n", "ARG BUILD_DATE=\\\\\nRUN id\n"),
     ],
@@ -325,6 +329,33 @@ def test_the_whole_file_is_an_allowlist(mutated: str) -> None:
 def test_text_that_buildkit_and_this_check_could_read_differently_is_refused(mutated: str) -> None:
     assert mutated != DOCKERFILE
     _everything_refused(mutated)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # BuildKit drops the comment up to the LF, and the commit check with it; text mode showed this check both.
+        DOCKERFILE.replace('    && test "$(git', '    # note\r    && test "$(git').encode(),
+        DOCKERFILE.replace("\n", "\r\n").encode(),
+    ],
+    ids=["lone-cr", "crlf"],
+)
+def test_a_carriage_return_in_the_file_on_disk_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: bytes) -> None:
+    root = _copy_repo(tmp_path)
+    assert b"\r" in text
+    (root / "Dockerfile").write_bytes(text)
+    with pytest.raises(PolicyError, match=r"^Dockerfile:\d+: U\+000D is not allowed"):
+        image_inputs.check(root)
+    monkeypatch.setattr(image_inputs, "ROOT", root)
+    with pytest.raises(PolicyError, match=r"U\+000D"):
+        image_inputs.main(["sync-labels"])
+
+
+def test_a_dockerfile_that_is_not_utf_8_is_refused(tmp_path: Path) -> None:
+    root = _copy_repo(tmp_path)
+    (root / "Dockerfile").write_bytes(b"# \xff\n" + DOCKERFILE.encode())
+    with pytest.raises(PolicyError, match="not UTF-8"):
+        image_inputs.check(root)
 
 
 def test_the_pins_are_read_by_the_parser_the_recipe_uses() -> None:
@@ -344,6 +375,45 @@ def test_a_dependabot_from_bump_and_the_label_sync_still_pass() -> None:
     image_inputs.check_build_recipe(bumped)
     synced = image_inputs.sync_labels(bumped)
     image_inputs.check_labels(synced, image_inputs.parse(synced), "MIT")
+
+
+VERSION_LABEL = 'io.groovemap.pgvector.version="${PGVECTOR_VERSION}"'
+COMMIT_LABEL = 'io.groovemap.pgvector.commit="${PGVECTOR_COMMIT}"'
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # A written-out value: another release or commit, and the pinned ones, which the next bump would leave behind.
+        (COMMIT_LABEL, f'io.groovemap.pgvector.commit="{"f" * 40}"'),
+        (COMMIT_LABEL, f'io.groovemap.pgvector.commit="{image_inputs.parse(DOCKERFILE).pgvector_commit}"'),
+        (VERSION_LABEL, 'io.groovemap.pgvector.version="v0.0.1"'),
+        (VERSION_LABEL, f"io.groovemap.pgvector.version={image_inputs.parse(DOCKERFILE).pgvector_version}"),
+        # Another argument, or the right one with something around it.
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="${VCS_REF}"'),
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="${PGVECTOR_VERSION}"'),
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="${PGVECTOR_COMMIT}-x"'),
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="${PGVECTOR_COMMIT:+other}"'),
+        # BuildKit does not expand these, so the image would carry the text itself.
+        (COMMIT_LABEL, "io.groovemap.pgvector.commit='${PGVECTOR_COMMIT}'"),
+        (COMMIT_LABEL, 'io.groovemap.pgvector.commit="\\${PGVECTOR_COMMIT}"'),
+        (COMMIT_LABEL, "io.groovemap.pgvector.commit='${PGVECTOR_COMMIT}' org.opencontainers.image.title='" + COMMIT_LABEL + "'"),
+        # No label at all.
+        (" \\\n      " + COMMIT_LABEL, ""),
+    ],
+)
+def test_a_pgvector_label_that_is_not_the_pin_is_refused(old: str, new: str) -> None:
+    assert old in DOCKERFILE
+    mutated = DOCKERFILE.replace(old, new)
+    if new.count("image.title"):
+        mutated = mutated.replace('LABEL org.opencontainers.image.title="groovemap-postgres" \\\n      ', "LABEL ")
+    with pytest.raises(PolicyError, match=r"LABEL io\.groovemap\.pgvector\.(version|commit)"):
+        image_inputs.check(ROOT, mutated)
+
+
+@pytest.mark.parametrize("value", ['"${PGVECTOR_COMMIT}"', "${PGVECTOR_COMMIT}", '"$PGVECTOR_COMMIT"', "$PGVECTOR_COMMIT"])
+def test_a_pgvector_label_may_reference_the_pin_in_any_form_buildkit_expands(value: str) -> None:
+    image_inputs.check_pgvector_labels(DOCKERFILE.replace(COMMIT_LABEL, f"io.groovemap.pgvector.commit={value}"))
 
 
 def test_a_lowercase_instruction_is_read_like_an_uppercase_one() -> None:
@@ -688,6 +758,8 @@ def test_a_compound_license_is_a_cyclonedx_expression() -> None:
 def _labelled(**overrides: str) -> dict[str, object]:
     found = {
         **INPUTS.base_labels,
+        "io.groovemap.pgvector.version": INPUTS.pgvector_version,
+        "io.groovemap.pgvector.commit": INPUTS.pgvector_commit,
         "org.opencontainers.image.licenses": "MIT",
         "org.opencontainers.image.created": "2026-12-24T12:00:00+00:00",
         "org.opencontainers.image.revision": "a" * 40,
@@ -722,6 +794,8 @@ def test_a_built_image_with_its_labels_is_accepted() -> None:
         (_labelled(**{"org.opencontainers.image.created": "", "org.opencontainers.image.revision": ""}), "created, .*revision labels are empty"),
         (_labelled(**{"org.opencontainers.image.base.digest": "sha256:" + "0" * 64}), r"base\.digest='sha256:0{64}'"),
         (_labelled(**{"org.opencontainers.image.licenses": "MIT AND PostgreSQL"}), "licenses='MIT AND PostgreSQL'"),
+        (_labelled(**{"io.groovemap.pgvector.commit": "f" * 40}), "pgvector.commit='f{40}'"),
+        (_labelled(**{"io.groovemap.pgvector.version": "v0.0.1"}), r"pgvector\.version='v0\.0\.1'"),
         ({"Config": {"Labels": None}}, "do not match"),
     ],
 )

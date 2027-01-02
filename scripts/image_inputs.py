@@ -5,7 +5,9 @@ manifest digest and pgvector by release tag and commit. `check` refuses a Docker
 any of those pins; `current` (fed the tag's index from the registry, weekly in CI) refuses a pin
 that is no longer the build its tag points to; `pgvector-current` (fed `git ls-remote --tags` of
 pgvector, weekly in CI) refuses a pgvector pin that is not the newest release or not its tag's
-commit; `syntax-current` does for the `# syntax=` frontend what `current` does for the base;
+commit; `release-18-pgvector-current` does that for the pin on the release/18 branch, within
+pgvector 0.8 and until v18's support ends; `syntax-current` does for the `# syntax=` frontend what
+`current` does for the base;
 `check` also holds the base labels to the FROM line and the licenses label to pyproject.toml's
 license, `sync-labels` rewrites the base labels from the FROM line after a Dependabot bump, and
 `image-labels` holds a built image's labels to the same values;
@@ -23,16 +25,21 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tomllib
 import unicodedata
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import policy
 from policy import PolicyError
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +59,12 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 PGVECTOR_REPOSITORY = "https://github.com/pgvector/pgvector.git"
 # One `git ls-remote --tags` line: an object, then a tag ref, peeled (`^{}`) for an annotated tag.
 LS_REMOTE_LINE = re.compile(r"(?P<object>[0-9a-f]{40})\trefs/tags/(?P<tag>[^\s^]+)(?P<peeled>\^\{\})?")
+# The release/18 line (v18.x.y). GitHub runs schedules from main only, so main's weekly run also checks
+# that branch's pgvector pin. It stays on pgvector 0.8: the extension update to 1.0 has no downgrade.
+# SECURITY.md promises pgvector fixes there until the support end, the last day the check compares.
+RELEASE_18_BRANCH = "release/18"
+RELEASE_18_PGVECTOR_LINE = (0, 8)
+RELEASE_18_SUPPORT_END = date(2027, 3, 31)
 # The BuildKit frontend the `# syntax=` directive loads, pinned by digest on the Dockerfile's first
 # line. Dependabot's docker ecosystem reads FROM lines only, so `syntax-current` checks it weekly.
 SYNTAX_LINE = re.compile(r"\A# syntax=(?P<repository>docker/dockerfile):(?P<tag>1)@sha256:(?P<digest>[0-9a-f]{64})[ \t]*\n")
@@ -110,6 +123,12 @@ def parse(dockerfile: str) -> ImageInputs:
         raise PolicyError(f"the base must be the official {BASE_REPOSITORY} image, not {base['repository']}")
     if not BASE_TAG.fullmatch(base["tag"]):
         raise PolicyError(f"the base tag must be PostgreSQL {POSTGRES_MAJOR} on Alpine (musl), not {base['tag']}")
+    version, commit = pgvector_pins(found)
+    return ImageInputs(BASE_REPOSITORY, base["tag"], base["digest"], version, commit)
+
+
+def pgvector_pins(found: list[tuple[str, str, int]]) -> tuple[str, str]:
+    """PGVECTOR_VERSION and PGVECTOR_COMMIT as a release tag and a full commit, or a PolicyError."""
     args = pin_args(found)
     version = args["PGVECTOR_VERSION"]
     commit = args["PGVECTOR_COMMIT"]
@@ -117,7 +136,7 @@ def parse(dockerfile: str) -> ImageInputs:
         raise PolicyError(f"PGVECTOR_VERSION must be a release tag vX.Y.Z, not {version!r}")
     if not COMMIT.fullmatch(commit):
         raise PolicyError(f"PGVECTOR_COMMIT must be a full 40-character commit, not {commit!r}")
-    return ImageInputs(BASE_REPOSITORY, base["tag"], base["digest"], version, commit)
+    return version, commit
 
 
 # The only instructions the image may use: the base, build arguments, the one build RUN and labels.
@@ -142,7 +161,7 @@ def instruction_lines(dockerfile: str) -> list[tuple[str, str, int]]:
     pending = ""
     start = 0
     for number, raw in enumerate(dockerfile.split("\n"), 1):
-        line = raw.strip()
+        line = raw.strip(" \t")
         if not line or line.startswith("#"):
             continue
         continued = line.endswith("\\")
@@ -167,7 +186,7 @@ def instructions(dockerfile: str) -> list[tuple[str, str]]:
 # Characters BuildKit and this parser could read differently: carriage returns, other line and
 # paragraph separators, vertical tab, form feed, zero-width and format characters. Only LF ends a line
 # and only a space or tab separates.
-_HIDDEN = ("Cc", "Cf", "Zl", "Zp")
+_HIDDEN = ("Cc", "Cf", "Zl", "Zp", "Zs")
 # A parser directive, as BuildKit reads it (`# key=value`, any case, any spacing), and the three it acts on.
 DIRECTIVE = re.compile(r"#\s*(?P<key>[a-zA-Z][a-zA-Z0-9]*)\s*=\s*(?P<value>.+?)\s*")
 ACTIVE_DIRECTIVE = re.compile(r"#\s*(?:syntax|escape|check)\s*=", re.IGNORECASE)
@@ -184,27 +203,40 @@ def check_text(dockerfile: str) -> None:
     lines = dockerfile.split("\n")
     for number, text in enumerate(lines, 1):
         for character in text:
-            if character not in " \t" and unicodedata.category(character) in _HIDDEN:
+            if character not in " \t" and (character.isspace() or unicodedata.category(character) in _HIDDEN):
                 raise PolicyError(
                     f"Dockerfile:{number}: U+{ord(character):04X} is not allowed; only LF ends a line and only a space or tab separates"
                 )
-        stripped = text.strip()
+        stripped = text.strip(" \t")
         if not stripped.startswith("#") and stripped.endswith("\\\\"):
             raise PolicyError(f"Dockerfile:{number}: a line ends in two backslashes; BuildKit and this check could read it differently")
     for number, text in enumerate(lines, 1):
         if number == 1 and SYNTAX_LINE.match(dockerfile):
             continue
-        stripped = text.strip()
+        stripped = text.strip(" \t")
         if number == 1 and re.match(r"#\s*syntax\s*=", stripped, re.IGNORECASE):
             raise PolicyError("Dockerfile:1: the first line must pin its frontend: # syntax=docker/dockerfile:1@sha256:<digest>")
         if stripped.startswith("#") and ACTIVE_DIRECTIVE.match(stripped):
             raise PolicyError(f"Dockerfile:{number}: the only parser directive is the pinned `# syntax=` on line 1; found `{stripped[:40]}`")
     for number, text in enumerate(lines, 1):
-        stripped = text.strip()
+        stripped = text.strip(" \t")
         if not DIRECTIVE.fullmatch(stripped):
             break
         if number != 1 or not SYNTAX_LINE.match(dockerfile):
             raise PolicyError(f"Dockerfile:{number}: the only parser directive is the pinned `# syntax=` on line 1; found `{stripped[:40]}`")
+
+
+def decode_dockerfile(content: bytes) -> str:
+    """A Dockerfile's text with its line endings as they are on disk, or a PolicyError if it is not UTF-8.
+
+    Python's text mode turns a carriage return into a newline, which BuildKit does not: a step behind
+    `# note<CR>` is a comment to BuildKit and a step to the checks. `check_text` refuses it only if it
+    gets here.
+    """
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError as unreadable:
+        raise PolicyError(f"the Dockerfile is not UTF-8: {unreadable}") from None
 
 
 def checked_lines(dockerfile: str) -> list[tuple[str, str, int]]:
@@ -410,6 +442,30 @@ def labels(dockerfile: str) -> dict[str, str]:
     return found
 
 
+# One word of a LABEL as written, quotes and escapes kept: BuildKit expands `${NAME}` bare or in double
+# quotes, but not in single quotes or after a backslash, which `labels` (shlex) cannot tell apart.
+LABEL_WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\])+""")
+PGVECTOR_LABELS = {"io.groovemap.pgvector.version": "PGVECTOR_VERSION", "io.groovemap.pgvector.commit": "PGVECTOR_COMMIT"}
+
+
+def check_pgvector_labels(dockerfile: str) -> None:
+    """The pgvector labels take their values from the ARGs the RUN builds, so they cannot name another release or commit.
+
+    A written-out value is refused even while it equals the pin: the next bump, or a `--build-arg`, would
+    leave it behind.
+    """
+    found = labels(dockerfile)
+    words = [word for keyword, arguments in instructions(dockerfile) if keyword == "LABEL" for word in LABEL_WORD.findall(arguments)]
+    for key, name in PGVECTOR_LABELS.items():
+        accepted = {f"{key}={value}" for value in (f'"${{{name}}}"', f"${{{name}}}", f'"${name}"', f"${name}")}
+        if key not in found:
+            raise PolicyError(f'the image must carry LABEL {key}="${{{name}}}", the pgvector pin it was built from')
+        if not accepted.intersection(words):
+            raise PolicyError(
+                f'LABEL {key} must be written {key}="${{{name}}}", so it names the pgvector the RUN builds; found the value {found[key]!r}'
+            )
+
+
 def project_license(root: Path = ROOT) -> str:
     """The license of this repository's own source and image packaging: pyproject.toml's, one SPDX expression.
 
@@ -465,12 +521,18 @@ def sync_labels(dockerfile: str) -> str:
 def check_image_labels(image: dict[str, Any], inputs: ImageInputs, license_expression: str) -> str:
     """A summary line if a built image (one `docker image inspect` entry) carries the labels it should, else a PolicyError.
 
-    The base labels must name the pinned base, the licenses label the project's license, and the
+    The base labels must name the pinned base, the pgvector labels the pinned release and commit, the
+    licenses label the project's license, and the
     created, revision and version labels must not be empty: `just image` passes the commit's time and
     the commit, as the release does.
     """
     found = image["Config"].get("Labels") or {}
-    want = {**inputs.base_labels, LICENSES: license_expression}
+    want = {
+        **inputs.base_labels,
+        LICENSES: license_expression,
+        "io.groovemap.pgvector.version": inputs.pgvector_version,
+        "io.groovemap.pgvector.commit": inputs.pgvector_commit,
+    }
     wrong = [f"{key}={found.get(key)!r} (want {value!r})" for key, value in want.items() if found.get(key) != value]
     empty = [key for key in (CREATED, REVISION, IMAGE_VERSION) if not str(found.get(key) or "").strip()]
     if wrong:
@@ -614,10 +676,11 @@ def check_image_pins(root: Path = ROOT) -> None:
 
 def check(root: Path = ROOT, dockerfile: str | None = None) -> ImageInputs:
     """Every static check on root's files; `dockerfile` stands in for root's Dockerfile when an edit is checked before it is written."""
-    dockerfile = (root / "Dockerfile").read_text() if dockerfile is None else dockerfile
+    dockerfile = decode_dockerfile((root / "Dockerfile").read_bytes()) if dockerfile is None else dockerfile
     inputs = parse(dockerfile)
     syntax(dockerfile)
     check_build_recipe(dockerfile)
+    check_pgvector_labels(dockerfile)
     check_notice((root / "NOTICE").read_text(), inputs)
     check_labels(dockerfile, inputs, project_license(root))
     control((root / CONTROL_FILE).read_text())
@@ -689,34 +752,84 @@ def release_key(tag: str) -> tuple[int, ...]:
     return tuple(int(part) for part in tag.removeprefix("v").split("."))
 
 
-def pgvector_current(inputs: ImageInputs, ls_remote: str) -> str:
-    """A summary line if the pin is pgvector's newest vX.Y.Z release at its tag's commit, else a PolicyError.
+def pgvector_problems(version: str, commit: str, tags: dict[str, str], dockerfile: str, line: tuple[int, ...] = ()) -> list[str]:
+    """What is wrong with a pgvector pin: its tag gone or moved, or a newer vX.Y.Z release in `line` (every release, if empty).
 
-    `ls_remote` is `git ls-remote --tags` of pgvector's repository. Pre-releases (v0.5.0-rc1 and
-    the like) are not releases. Every problem is named: a newer release, and a pinned tag that is
-    gone or no longer peels to PGVECTOR_COMMIT (which the build would refuse).
+    `dockerfile` names the file that holds the pin, for the messages. Pre-releases are not releases.
     """
-    tags = pgvector_tags(ls_remote)
-    pinned = inputs.pgvector_version
     problems = []
-    if pinned not in tags:
-        problems.append(f"PGVECTOR_VERSION {pinned} is no longer a tag of {PGVECTOR_REPOSITORY}; the build cannot clone it.")
-    elif tags[pinned] != inputs.pgvector_commit:
+    if version not in tags:
+        problems.append(f"PGVECTOR_VERSION {version} is no longer a tag of {PGVECTOR_REPOSITORY}; the build of {dockerfile} cannot clone it.")
+    elif tags[version] != commit:
         problems.append(
-            f"pgvector's tag {pinned} is commit {tags[pinned]}, but PGVECTOR_COMMIT is {inputs.pgvector_commit}; "
+            f"pgvector's tag {version} is commit {tags[version]}, but PGVECTOR_COMMIT is {commit} in {dockerfile}; "
             "the build refuses that clone. Find out why the tag moved before pinning its new commit."
         )
-    newer = sorted((tag for tag in tags if PGVECTOR_TAG.fullmatch(tag) and release_key(tag) > release_key(pinned)), key=release_key)
+    releases = [tag for tag in tags if PGVECTOR_TAG.fullmatch(tag) and release_key(tag)[: len(line)] == line]
+    newer = sorted((tag for tag in releases if release_key(tag) > release_key(version)), key=release_key)
     if newer:
         newest = newer[-1]
         between = f" (new since then: {', '.join(newer)})" if len(newer) > 1 else ""
         problems.append(
-            f"pgvector {newest} is released at commit {tags[newest]}, but the Dockerfile pins {pinned}{between}. "
+            f"pgvector {newest} is released at commit {tags[newest]}, but {dockerfile} pins {version}{between}. "
             "Set PGVECTOR_VERSION and PGVECTOR_COMMIT to it, run `just image` and `just collation-proof`, and release it."
         )
+    return problems
+
+
+def pgvector_current(inputs: ImageInputs, ls_remote: str) -> str:
+    """A summary line if the pin is pgvector's newest vX.Y.Z release at its tag's commit, else a PolicyError.
+
+    `ls_remote` is `git ls-remote --tags` of pgvector's repository. Every problem is named: a newer
+    release, and a pinned tag that is gone or no longer peels to PGVECTOR_COMMIT (which the build would
+    refuse).
+    """
+    problems = pgvector_problems(inputs.pgvector_version, inputs.pgvector_commit, pgvector_tags(ls_remote), "the Dockerfile")
     if problems:
         raise PolicyError("\n".join(problems))
-    return f"ok: pgvector {pinned} ({inputs.pgvector_commit}) is the newest release and its tag's commit"
+    return f"ok: pgvector {inputs.pgvector_version} ({inputs.pgvector_commit}) is the newest release and its tag's commit"
+
+
+def release_18_dockerfile(root: Path = ROOT) -> str:
+    """release/18's Dockerfile as `origin` has it now, or a PolicyError; never a missing or stale local ref.
+
+    CI checks out main alone, so the branch is fetched here. The fetch is anonymous and not `--depth`
+    limited, which would make a full local clone shallow.
+    """
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    for arguments in (["fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{RELEASE_18_BRANCH}"], ["show", "FETCH_HEAD:Dockerfile"]):
+        done = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, check=False, env=env)  # noqa: S603, S607
+        if done.returncode != 0:
+            raise PolicyError(
+                f"cannot read {RELEASE_18_BRANCH}'s Dockerfile from origin, so its pgvector pin is unchecked: "
+                f"`git {' '.join(arguments)}` failed: {' '.join(done.stderr.decode(errors='replace').split())}"
+            )
+    return decode_dockerfile(done.stdout)
+
+
+def release_18_pgvector_current(read_dockerfile: Callable[[], str], ls_remote: str, today: date) -> str:
+    """`pgvector_current` for release/18's pin, against pgvector 0.8 releases only, through RELEASE_18_SUPPORT_END.
+
+    After that day it compares nothing and says so, without reading the branch, which may be gone by then.
+    """
+    if today > RELEASE_18_SUPPORT_END:
+        return (
+            f"v18 support ended on {RELEASE_18_SUPPORT_END}: {RELEASE_18_BRANCH}'s pgvector pin is no longer checked. "
+            "Remove this step from ci.yml and its check from scripts/image_inputs.py."
+        )
+    where = f"{RELEASE_18_BRANCH}'s Dockerfile"
+    dockerfile = read_dockerfile()
+    try:
+        version, commit = pgvector_pins(checked_lines(dockerfile))
+    except PolicyError as refused:
+        raise PolicyError(f"{RELEASE_18_BRANCH}: {refused}") from None
+    series = ".".join(str(part) for part in RELEASE_18_PGVECTOR_LINE)
+    if release_key(version)[: len(RELEASE_18_PGVECTOR_LINE)] != RELEASE_18_PGVECTOR_LINE:
+        raise PolicyError(f"{where} pins pgvector {version}, but v18.x.y stays on pgvector {series}: a database moved off it cannot be downgraded")
+    problems = pgvector_problems(version, commit, pgvector_tags(ls_remote), where, RELEASE_18_PGVECTOR_LINE)
+    if problems:
+        raise PolicyError("\n".join(problems))
+    return f"ok: {RELEASE_18_BRANCH}'s pgvector {version} ({commit}) is the newest {series} release and its tag's commit"
 
 
 def syntax_current(dockerfile: str, index: bytes) -> str:
@@ -739,7 +852,7 @@ def syntax_current(dockerfile: str, index: bytes) -> str:
 
 
 def check_ci(workflow: str) -> None:
-    """ci.yml runs `current`, `pgvector-current` and `syntax-current` on a schedule, and builds the image on native arm64."""
+    """ci.yml runs `current`, `pgvector-current` (for main and release/18) and `syntax-current` on a schedule, and builds the image on native arm64."""
     if not (re.search(r"^  schedule:[ \t]*\n    - cron:", workflow, re.MULTILINE)):
         raise PolicyError("ci.yml must run on a schedule")
     if not (
@@ -758,6 +871,16 @@ def check_ci(workflow: str) -> None:
         )
     ):
         raise PolicyError("ci.yml must compare the pgvector pin with pgvector's tags (image_inputs.py pgvector-current)")
+    # A step of the same job, run even when main's own comparison failed, so one red pin never hides the other.
+    if not (
+        re.search(
+            r"^  pgvector-current:[ \t]*\n(?:(?!^  \S).*\n)*?      - if: \$\{\{ !cancelled\(\) \}\}[ \t]*\n"
+            rf"        run: git ls-remote --tags {re.escape(PGVECTOR_REPOSITORY)} \| python3 scripts/image_inputs\.py release-18-pgvector-current[ \t]*$",
+            workflow,
+            re.MULTILINE,
+        )
+    ):
+        raise PolicyError("ci.yml's pgvector-current job must also compare release/18's pgvector pin (image_inputs.py release-18-pgvector-current)")
     if not (
         re.search(
             r'^      - run: docker buildx imagetools inspect --raw "\$\(python3 scripts/image_inputs\.py syntax-tag\)" \| python3 scripts/image_inputs\.py syntax-current[ \t]*$',
@@ -886,7 +1009,7 @@ def main(argv: list[str]) -> int:
         return 0
     if argv == ["sync-labels"]:
         path = ROOT / "Dockerfile"
-        before = path.read_text()
+        before = decode_dockerfile(path.read_bytes())
         after = sync_labels(before)
         if after != before:
             path.write_text(after)
@@ -912,13 +1035,17 @@ def main(argv: list[str]) -> int:
     if argv == ["pgvector-current"]:
         print(pgvector_current(check(), sys.stdin.read()))
         return 0
+    if argv == ["release-18-pgvector-current"]:
+        # Standard input is read first, so `git ls-remote` never writes into a closed pipe.
+        print(release_18_pgvector_current(release_18_dockerfile, sys.stdin.read(), datetime.now(UTC).date()))
+        return 0
     if argv == ["syntax-tag"]:
         check()
-        print(syntax((ROOT / "Dockerfile").read_text())[0])
+        print(syntax(decode_dockerfile((ROOT / "Dockerfile").read_bytes()))[0])
         return 0
     if argv == ["syntax-current"]:
         check()
-        print(syntax_current((ROOT / "Dockerfile").read_text(), sys.stdin.buffer.read()))
+        print(syntax_current(decode_dockerfile((ROOT / "Dockerfile").read_bytes()), sys.stdin.buffer.read()))
         return 0
     if argv == ["release"]:
         for path in release(release_version(ROOT, ref_name=os.environ.get("GITHUB_REF_NAME"))):
@@ -938,7 +1065,7 @@ def main(argv: list[str]) -> int:
         return 0
     print(
         "usage: image_inputs.py check | base | control | tag | current < index.json | pgvector-current < ls-remote.txt"
-        " | syntax-tag | syntax-current < index.json | released | compare-base <base.json> <image.json>"
+        " | release-18-pgvector-current < ls-remote.txt | syntax-tag | syntax-current < index.json | released | compare-base <base.json> <image.json>"
         " | image-labels <image.json> | sync-labels | postgres-version"
         " | pgvector-version | release",
         file=sys.stderr,

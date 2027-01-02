@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import re
+import subprocess
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -204,6 +206,8 @@ def test_ci_checks_pgvector_and_the_frontend_weekly() -> None:
     ("old", "message"),
     [
         ("| python3 scripts/image_inputs.py pgvector-current", "pgvector-current"),
+        ("| python3 scripts/image_inputs.py release-18-pgvector-current", "release/18's pgvector pin"),
+        ("      - if: ${{ !cancelled() }}\n", "release/18's pgvector pin"),
         ("git ls-remote --tags https://github.com/pgvector/pgvector.git |", "pgvector-current"),
         ("| python3 scripts/image_inputs.py syntax-current", "syntax-current"),
         ("runs-on: ubuntu-24.04-arm", "native arm64 runner"),
@@ -232,3 +236,113 @@ def test_main_syntax_tag_and_current(capsys: pytest.CaptureFixture[str], monkeyp
     monkeypatch.setattr(image_inputs.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(index)))
     assert image_inputs.main(["syntax-current"]) == 0
     assert capsys.readouterr().out.startswith("ok: docker/dockerfile:1@sha256:")
+
+
+# release/18: its Dockerfile as that branch has it, for the lines the check reads.
+DOCKERFILE_18 = DOCKERFILE_087.replace("postgres:19-alpine", "postgres:18-alpine").replace(' PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__"', "")
+V088 = "8" * 40
+LS_REMOTE_088 = LS_REMOTE_100 + f"{V088}\trefs/tags/v0.8.8\n"
+LAST_DAY = date(2027, 3, 31)
+
+
+def _release_18(ls_remote: str, dockerfile: str = DOCKERFILE_18, today: date = LAST_DAY) -> str:
+    return image_inputs.release_18_pgvector_current(lambda: dockerfile, ls_remote, today)
+
+
+def test_release_18_is_held_to_its_own_line_not_to_1_0() -> None:
+    later = LS_REMOTE_100 + f"{'a' * 40}\trefs/tags/v0.9.0\n{'b' * 40}\trefs/tags/v0.8.8-rc1\n{'c' * 40}\trefs/tags/v0.80.0\n"
+    assert _release_18(later) == f"ok: release/18's pgvector v0.8.7 ({V087}) is the newest 0.8 release and its tag's commit"
+
+
+def test_a_newer_0_8_release_fails_for_release_18_through_the_last_day() -> None:
+    for today in (date(2027, 1, 4), LAST_DAY):
+        with pytest.raises(PolicyError) as raised:
+            _release_18(LS_REMOTE_088, today=today)
+        message = str(raised.value)
+        assert message.startswith(f"pgvector v0.8.8 is released at commit {V088}, but release/18's Dockerfile pins v0.8.7. Set PGVECTOR_VERSION")
+        assert "v1.0.0" not in message
+
+
+def test_release_18_is_not_compared_after_its_support_ends() -> None:
+    def gone() -> str:
+        raise AssertionError("the branch is not read after the support end")
+
+    message = image_inputs.release_18_pgvector_current(gone, LS_REMOTE_088, date(2027, 4, 1))
+    assert message.startswith("v18 support ended on 2027-03-31: release/18's pgvector pin is no longer checked.")
+
+
+@pytest.mark.parametrize(
+    ("ls_remote", "dockerfile", "message"),
+    [
+        (LS_REMOTE_100.replace(V087, "1" * 40), DOCKERFILE_18, "tag v0.8.7 is commit 1{40}, .* in release/18's Dockerfile"),
+        (LS_REMOTE_100.replace(f"{V087}\trefs/tags/v0.8.7\n", ""), DOCKERFILE_18, r"v0\.8\.7 is no longer a tag .* release/18's Dockerfile"),
+        ("", DOCKERFILE_18, "listed no tags"),
+        (LS_REMOTE_100, "", "^release/18: PGVECTOR_VERSION must be set by exactly one"),
+        (LS_REMOTE_100, DOCKERFILE_18.replace(V087, V087[:7]), "^release/18: PGVECTOR_COMMIT must be a full"),
+        (
+            LS_REMOTE_100,
+            DOCKERFILE_18.replace("PGVECTOR_VERSION=v0.8.7", "PGVECTOR_VERSION=master"),
+            "^release/18: PGVECTOR_VERSION must be a release",
+        ),
+        (LS_REMOTE_100, DOCKERFILE, r"release/18's Dockerfile pins pgvector v1\.0\.0, but v18\.x\.y stays on pgvector 0\.8"),
+    ],
+)
+def test_a_wrong_or_unreadable_release_18_pin_fails(ls_remote: str, dockerfile: str, message: str) -> None:
+    with pytest.raises(PolicyError, match=message):
+        _release_18(ls_remote, dockerfile)
+
+
+def _git(root: Path, *arguments: str) -> None:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+    subprocess.run(["git", "-C", str(root), *identity, *arguments], check=True, capture_output=True)  # noqa: S603, S607
+
+
+def _ci_checkout(tmp_path: Path, release_18: dict[str, str] | None) -> Path:
+    """A shallow clone of main alone, as actions/checkout leaves it, from an origin whose release/18 holds these files."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    _git(origin, "commit", "-q", "--allow-empty", "-m", "main")
+    if release_18 is not None:
+        _git(origin, "checkout", "-q", "-b", "release/18")
+        for name, text in release_18.items():
+            (origin / name).write_text(text)
+            _git(origin, "add", name)
+        _git(origin, "commit", "-q", "--allow-empty", "-m", "18")
+        _git(origin, "checkout", "-q", "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", "--single-branch", "--branch", "main", origin.as_uri(), str(clone))
+    found = subprocess.run(["git", "-C", str(clone), "branch", "-r"], check=True, capture_output=True, text=True).stdout  # noqa: S603, S607
+    assert "release/18" not in found
+    return clone
+
+
+def test_release_18s_dockerfile_is_fetched_into_a_checkout_of_main_alone(tmp_path: Path) -> None:
+    clone = _ci_checkout(tmp_path, {"Dockerfile": DOCKERFILE_18})
+    assert image_inputs.release_18_dockerfile(clone) == DOCKERFILE_18
+    # A later push is seen: nothing is read from an earlier fetch.
+    origin = tmp_path / "origin"
+    _git(origin, "checkout", "-q", "release/18")
+    (origin / "Dockerfile").write_text("FROM x\n")
+    _git(origin, "commit", "-q", "-a", "-m", "moved")
+    assert image_inputs.release_18_dockerfile(clone) == "FROM x\n"
+
+
+@pytest.mark.parametrize("release_18", [None, {}], ids=["no-branch", "no-dockerfile"])
+def test_a_release_18_that_cannot_be_read_fails(tmp_path: Path, release_18: dict[str, str] | None) -> None:
+    clone = _ci_checkout(tmp_path, release_18)
+    with pytest.raises(PolicyError, match="cannot read release/18's Dockerfile from origin, so its pgvector pin is unchecked"):
+        image_inputs.release_18_dockerfile(clone)
+
+
+def test_main_release_18_pgvector_current(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    class Clock(image_inputs.datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> Clock:  # noqa: ARG003
+            return cls(2027, 3, 31, 23, 59, tzinfo=image_inputs.UTC)
+
+    monkeypatch.setattr(image_inputs, "datetime", Clock)
+    monkeypatch.setattr(image_inputs, "release_18_dockerfile", lambda: DOCKERFILE_18)
+    monkeypatch.setattr(image_inputs.sys, "stdin", io.StringIO(LS_REMOTE_100))
+    assert image_inputs.main(["release-18-pgvector-current"]) == 0
+    assert capsys.readouterr().out.startswith("ok: release/18's pgvector v0.8.7")

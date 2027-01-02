@@ -78,7 +78,9 @@ jobs:
   # pgvector is pinned by ARG PGVECTOR_VERSION/PGVECTOR_COMMIT and fetched with git clone, which no
   # Dependabot ecosystem reads. On the weekly run this job fails, naming the tag, while a newer
   # vX.Y.Z release exists or the pinned tag no longer peels to PGVECTOR_COMMIT. Anonymous and
-  # read-only: pgvector is public. `just lint` refuses a ci.yml without it.
+  # read-only: pgvector is public. GitHub runs schedules from main only, so the second step fetches
+  # release/18 and does the same for its pin, within pgvector 0.8, until v18's support ends
+  # (2027-03-31). `just lint` refuses a ci.yml without either step.
   pgvector-current:
     name: Pinned pgvector is the newest release
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -94,6 +96,8 @@ jobs:
         with:
           persist-credentials: false
       - run: git ls-remote --tags https://github.com/pgvector/pgvector.git | python3 scripts/image_inputs.py pgvector-current
+      - if: ${{ !cancelled() }}
+        run: git ls-remote --tags https://github.com/pgvector/pgvector.git | python3 scripts/image_inputs.py release-18-pgvector-current
 
   # The `# syntax=` line pins the BuildKit frontend by digest; Dependabot's docker ecosystem reads
   # FROM lines only. On the weekly run this job fails while docker/dockerfile:1 points to another

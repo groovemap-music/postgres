@@ -67,8 +67,11 @@ def _image(layers: list[str], labels: dict[str, str] | None = None) -> dict[str,
 
 def _labels() -> dict[str, str]:
     """The labels a correct build carries: what `just image` passes and the Dockerfile sets."""
+    inputs = image_inputs.check()
     return {
-        **image_inputs.check().base_labels,
+        **inputs.base_labels,
+        "io.groovemap.pgvector.version": inputs.pgvector_version,
+        "io.groovemap.pgvector.commit": inputs.pgvector_commit,
         "org.opencontainers.image.licenses": image_inputs.project_license(),
         "org.opencontainers.image.created": "2026-12-24T12:00:00+00:00",
         "org.opencontainers.image.revision": "a" * 40,
