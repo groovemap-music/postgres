@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import readme_usage
+from policy import PolicyError
 
 
 if TYPE_CHECKING:
@@ -34,16 +35,16 @@ def test_the_repository_passes_against_its_own_tags() -> None:
 
 def test_the_readme_before_this_check_showed_no_tag() -> None:
     before = README.split("## Using it", 1)[0] + "## Using it\n\nA server running this image needs:\n"
-    with pytest.raises(AssertionError, match=re.escape("names no ghcr.io/groovemap-music/postgres:<tag>")):
+    with pytest.raises(PolicyError, match=re.escape("names no ghcr.io/groovemap-music/postgres:<tag>")):
         readme_usage.check(before, VERSION, WORKFLOW, TAGS)
 
 
 def test_a_release_that_left_the_readme_behind_fails() -> None:
     major, minor, revision = readme_usage.release_version(TAG)
     released = f"v{major}.{minor}.{revision + 1}"
-    with pytest.raises(AssertionError, match=f"but pyproject.toml's version is {major}.{minor}.{revision + 1}"):
+    with pytest.raises(PolicyError, match=f"but pyproject.toml's version is {major}.{minor}.{revision + 1}"):
         readme_usage.check(README, released.removeprefix("v"), WORKFLOW, [*TAGS, released])
-    with pytest.raises(AssertionError, match=f"but {released} is released"):
+    with pytest.raises(PolicyError, match=f"but {released} is released"):
         readme_usage.check(README, VERSION, WORKFLOW, [*TAGS, released])
 
 
@@ -78,7 +79,7 @@ def test_another_majors_tags_do_not_count() -> None:
 )
 def test_each_command_is_required(old: str, new: str, message: str) -> None:
     assert old in README
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(PolicyError, match=message):
         readme_usage.check(README.replace(old, new, 1), VERSION, WORKFLOW, TAGS)
 
 
@@ -86,14 +87,14 @@ def test_the_signer_is_the_workflow_release_yml_calls() -> None:
     moved = WORKFLOW.replace(
         "groovemap-music/automation/.github/workflows/reusable-release.yml", "groovemap-music/other/.github/workflows/reusable-release.yml"
     )
-    with pytest.raises(AssertionError, match="--signer-workflow groovemap-music/other/"):
+    with pytest.raises(PolicyError, match="--signer-workflow groovemap-music/other/"):
         readme_usage.check(README, VERSION, moved, TAGS)
-    with pytest.raises(AssertionError, match="found 0"):
+    with pytest.raises(PolicyError, match="found 0"):
         readme_usage.signer_workflow("jobs: {}\n")
 
 
 def test_a_tag_that_is_not_a_release_fails() -> None:
-    with pytest.raises(AssertionError, match=re.escape("vMAJOR.MINOR.REVISION, not 'latest'")):
+    with pytest.raises(PolicyError, match=re.escape("vMAJOR.MINOR.REVISION, not 'latest'")):
         readme_usage.check(README.replace(TAG, "latest"), VERSION, WORKFLOW, TAGS)
 
 
@@ -117,12 +118,12 @@ def test_a_shallow_clone_is_refused(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)  # noqa: S603, S607
     (repo / ".git" / "shallow").write_text(head.stdout)
-    with pytest.raises(AssertionError, match="shallow clone"):
+    with pytest.raises(PolicyError, match="shallow clone"):
         readme_usage.git_tags(repo)
 
 
 def test_git_failures_are_reported(tmp_path: Path) -> None:
-    with pytest.raises(AssertionError, match="failed"):
+    with pytest.raises(PolicyError, match="failed"):
         readme_usage.git_tags(tmp_path / "missing")
 
 

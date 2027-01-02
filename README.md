@@ -41,8 +41,9 @@ empty `created` or `revision` label, and it fails if the built image's labels ar
 
 `just check` refuses a Dockerfile that drops any of these pins, leaves the base, adds a second build stage
 or RUN layer, uses any instruction but `FROM`, `ARG`, `RUN` and `LABEL` (in any case), or lets the
-one RUN do more than build pgvector (no `||`, `;` or pipes, and only the pinned build tools
-installed). It cannot see what the base's digest is under its tag (the weekly CI run compares it)
+one RUN differ from the pgvector build: each of its eight steps is written out in `image_inputs.py`, in
+order and to the character, so any other command, separator, redirect or substitution is refused, and the
+error names the Dockerfile line and the step. It cannot see what the base's digest is under its tag (the weekly CI run compares it)
 or what the build does to the filesystem; `just image` does, by checking that the built image is
 the pinned base plus exactly one layer, with the base's config apart from its labels. The base's PostgreSQL release is in the version: `v19.0.0` is PostgreSQL 19.0, and
 the last number is this repository's own revision for that release (a base digest or pgvector bump).

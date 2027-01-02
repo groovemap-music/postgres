@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The Dockerfile check now accepts exactly the pgvector build's eight `RUN` steps instead of refusing a list of
+  bad ones. Before, a `wget` inside a `test`, a single `&`, a second `git clone`, a setuid `install` and a
+  redirect into `/docker-entrypoint-initdb.d` all passed `just check`. Any other command, separator,
+  redirect, substitution or changed argument is refused, and the error names the Dockerfile line and the step.
+- The policy gates (`image_inputs.py`, `release_smoke.py`, `readme_usage.py`, `changelog_check.py`,
+  `bump_postgres.py`) no longer use Python `assert`, so `python -O` or `PYTHONOPTIMIZE=1` cannot turn them
+  off, and a refusal prints `error: <reason>` and exits 1 instead of a traceback. A test refuses a new
+  `assert` in `scripts/`.
+
 ## v19.0.5
 
 v19.0.4 was never published, so this is the first release with pgvector 1.0.0. Its Changed, Fixed and

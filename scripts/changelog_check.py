@@ -24,6 +24,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import policy
+from policy import PolicyError
+
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = Path("CHANGELOG.md")
@@ -51,44 +54,46 @@ def sections(changelog: str) -> dict[str, str]:
 
 
 def check(changelog: str, tags: list[str], shipped_since_tag: list[str]) -> None:
-    """Raise AssertionError naming what CHANGELOG.md is missing or gets wrong.
+    """Raise PolicyError naming what CHANGELOG.md is missing or gets wrong.
 
     `tags` are the release tags reachable from main and release/*; `shipped_since_tag` are the files
     changed since the newest release tag reachable from HEAD.
     """
     found = sections(changelog)
     for tag in sorted(tags):
-        assert tag in found, f"CHANGELOG.md has no `## {tag}` entry, but the tag {tag} exists"
+        if tag not in found:
+            raise PolicyError(f"CHANGELOG.md has no `## {tag}` entry, but the tag {tag} exists")
     for title in found:
-        assert title == "Unreleased" or RELEASE_TAG.fullmatch(title), (
-            f"CHANGELOG.md has a `## {title}` section; entries are `## Unreleased` or `## vX.Y.Z`"
-        )
+        if not (title == "Unreleased" or RELEASE_TAG.fullmatch(title)):
+            raise PolicyError(f"CHANGELOG.md has a `## {title}` section; entries are `## Unreleased` or `## vX.Y.Z`")
     for match in HEADING.finditer(changelog):
-        if match["hashes"] != "##":
-            assert match["hashes"] == "###" and match["title"] in GROUPS, (
+        if match["hashes"] != "##" and not (match["hashes"] == "###" and match["title"] in GROUPS):
+            raise PolicyError(
                 f"CHANGELOG.md has `{match['hashes']} {match['title']}`; entries are bullets, optionally under {', '.join(f'### {name}' for name in GROUPS)}"
             )
     for match in STALE.finditer(changelog):
-        assert f"v{match[1]}" not in tags, f"CHANGELOG.md calls {match[1]} unreleased, but the tag v{match[1]} exists; say which line it shipped from"
+        if f"v{match[1]}" in tags:
+            raise PolicyError(f"CHANGELOG.md calls {match[1]} unreleased, but the tag v{match[1]} exists; say which line it shipped from")
     shipped = [path for path in shipped_since_tag if not path.startswith(NOT_SHIPPED)]
     newest = max((version(tag) for tag in tags), default=(0, 0, 0))
     prepared = [title for title, body in found.items() if RELEASE_TAG.fullmatch(title) and version(title) > newest and body]
-    assert found.get("Unreleased") or prepared or not shipped, (
-        f"CHANGELOG.md's `## Unreleased` is empty, but {len(shipped)} shipped file(s) changed since the last release tag, e.g. {shipped[0] if shipped else ''}"
-    )
+    if not (found.get("Unreleased") or prepared or not shipped):
+        raise PolicyError(
+            f"CHANGELOG.md's `## Unreleased` is empty, but {len(shipped)} shipped file(s) changed since the last release tag, e.g. {shipped[0] if shipped else ''}"
+        )
 
 
 def git(root: Path, *args: str) -> str:
     done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)  # noqa: S603, S607
-    assert done.returncode == 0, f"git {' '.join(args)} failed: {done.stderr.strip()}"
+    if done.returncode != 0:
+        raise PolicyError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
     return done.stdout
 
 
 def release_tags(root: Path) -> list[str]:
     """vX.Y.Z tags reachable from main or a release/* branch, local or origin's."""
-    assert git(root, "rev-parse", "--is-shallow-repository").strip() == "false", (
-        "a shallow clone may lack the release tags; fetch full history and tags (git fetch --unshallow --tags)"
-    )
+    if git(root, "rev-parse", "--is-shallow-repository").strip() != "false":
+        raise PolicyError("a shallow clone may lack the release tags; fetch full history and tags (git fetch --unshallow --tags)")
     refs = git(
         root,
         "for-each-ref",
@@ -124,4 +129,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(policy.run(main, sys.argv[1:]))

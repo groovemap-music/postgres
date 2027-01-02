@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import changelog_check
+from policy import PolicyError
 
 
 if TYPE_CHECKING:
@@ -30,13 +31,13 @@ def test_the_repository_passes_against_its_own_tags() -> None:
 
 def test_a_tag_that_shipped_from_a_release_branch_needs_an_entry() -> None:
     without = GOOD.replace("## v18.7.0\n\n- One.\n", "")
-    with pytest.raises(AssertionError, match=re.escape("no `## v18.7.0` entry")):
+    with pytest.raises(PolicyError, match=re.escape("no `## v18.7.0` entry")):
         changelog_check.check(without, TAGS, [])
 
 
 def test_an_empty_unreleased_fails_once_a_shipped_file_changed() -> None:
     empty = GOOD.replace("- A change.\n", "")
-    with pytest.raises(AssertionError, match="Unreleased` is empty"):
+    with pytest.raises(PolicyError, match="Unreleased` is empty"):
         changelog_check.check(empty, TAGS, ["README.md"])
 
 
@@ -52,18 +53,18 @@ def test_a_prepared_release_with_notes_stands_in_for_unreleased_before_its_tag()
 
 def test_a_prepared_release_without_notes_does_not_stand_in_for_unreleased() -> None:
     empty = GOOD.replace("- A change.\n", "").replace("## v19.0.1", "## v19.0.2\n\n## v19.0.1")
-    with pytest.raises(AssertionError, match="Unreleased` is empty"):
+    with pytest.raises(PolicyError, match="Unreleased` is empty"):
         changelog_check.check(empty, TAGS, ["README.md"])
 
 
 def test_a_release_called_unreleased_fails_once_its_tag_exists() -> None:
     stale = GOOD + "\nThe unreleased 18.7.0 base bump is superseded.\n"
-    with pytest.raises(AssertionError, match=re.escape("calls 18.7.0 unreleased")):
+    with pytest.raises(PolicyError, match=re.escape("calls 18.7.0 unreleased")):
         changelog_check.check(stale, TAGS, [])
 
 
 def test_the_release_notes_heading_the_other_entries_lack_fails() -> None:
-    with pytest.raises(AssertionError, match=re.escape("`### Release notes`")):
+    with pytest.raises(PolicyError, match=re.escape("`### Release notes`")):
         changelog_check.check(GOOD.replace("## v19.0.1\n", "## v19.0.1\n\n### Release notes\n"), TAGS, [])
 
 
@@ -72,7 +73,7 @@ def test_changelog_groups_are_allowed() -> None:
 
 
 def test_an_unexpected_section_fails() -> None:
-    with pytest.raises(AssertionError, match=re.escape("entries are `## Unreleased` or `## vX.Y.Z`")):
+    with pytest.raises(PolicyError, match=re.escape("entries are `## Unreleased` or `## vX.Y.Z`")):
         changelog_check.check(GOOD + "\n## Misc\n\n- x\n", TAGS, [])
 
 
@@ -127,5 +128,5 @@ def test_a_shallow_clone_is_refused(repo: Path, tmp_path_factory: pytest.TempPat
     commit(repo, "d")
     clone = tmp_path_factory.mktemp("shallow") / "clone"
     git(repo, "clone", "--depth=1", f"file://{repo}", str(clone))
-    with pytest.raises(AssertionError, match="shallow clone"):
+    with pytest.raises(PolicyError, match="shallow clone"):
         changelog_check.release_tags(clone)

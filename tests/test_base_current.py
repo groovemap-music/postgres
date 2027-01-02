@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import image_inputs
+from policy import PolicyError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +67,7 @@ def test_the_build_the_tag_points_to_passes() -> None:
 def test_an_upstream_rebuild_main_has_not_taken_fails() -> None:
     # The finding: upstream rebuilt 19.0 on Alpine 3.25 (2026-12-08) and main still pinned cac45fb.
     index = _index()
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(PolicyError) as raised:
         image_inputs.current(_old(), index, now=datetime(2026, 12, 14, 12, tzinfo=UTC))
     message = str(raised.value)
     assert f"now points to sha256:{hashlib.sha256(index).hexdigest()}" in message
@@ -78,31 +79,31 @@ def test_an_upstream_rebuild_main_has_not_taken_fails() -> None:
 def test_the_digest_is_the_served_bytes_not_a_reported_one() -> None:
     index = _index()
     reformatted = json.dumps(json.loads(index), indent=2).encode()
-    with pytest.raises(AssertionError, match="now points to"):
+    with pytest.raises(PolicyError, match="now points to"):
         image_inputs.current(_pinned(index), reformatted)
 
 
 def test_a_rebuild_without_a_build_date_still_fails() -> None:
     index = _index(_build("amd64", created=None), _build("arm64", created=None))
-    with pytest.raises(AssertionError, match="build date unknown"):
+    with pytest.raises(PolicyError, match="build date unknown"):
         image_inputs.current(_old(), index)
 
 
 def test_the_age_counts_from_the_newest_platform_build() -> None:
     index = _index(_build("amd64", "2026-12-15T00:00:00Z"), _build("arm64", "2026-12-15T12:00:00Z"))
-    with pytest.raises(AssertionError, match=r"built 2026-12-15, 1 day ago"):
+    with pytest.raises(PolicyError, match=r"built 2026-12-15, 1 day ago"):
         image_inputs.current(_old(), index, now=datetime(2026, 12, 16, 13, tzinfo=UTC))
 
 
 def test_a_base_without_a_published_platform_fails() -> None:
     index = _index(_build("amd64"))
-    with pytest.raises(AssertionError, match="no longer carries linux/arm64"):
+    with pytest.raises(PolicyError, match="no longer carries linux/arm64"):
         image_inputs.current(_pinned(index), index)
 
 
 def test_a_single_platform_manifest_is_not_the_tag() -> None:
     index = _index(media_type="application/vnd.oci.image.manifest.v1+json")
-    with pytest.raises(AssertionError, match="not a multi-platform index"):
+    with pytest.raises(PolicyError, match="not a multi-platform index"):
         image_inputs.current(_pinned(index), index)
 
 
@@ -119,7 +120,7 @@ def test_ci_checks_the_base_weekly() -> None:
 )
 def test_ci_without_the_weekly_base_check_is_refused(old: str, message: str) -> None:
     assert old in CI
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(PolicyError, match=message):
         image_inputs.check_ci(CI.replace(old, ""))
 
 
