@@ -163,3 +163,46 @@ def test_the_default_baseline_is_the_release_18_branch(tmp_path: Path) -> None:
     assert image_inputs.baseline(root) == released
     # The proof script passes the same default to the helper.
     assert "${COLLATION_BASELINE_REF:-origin/release/18}" in (ROOT / "scripts/collation-proof.sh").read_text()
+
+
+def _image(layers: list[str], **config: object) -> dict[str, object]:
+    return {"RootFS": {"Layers": layers}, "Config": {"Entrypoint": ["docker-entrypoint.sh"], "Env": ["A=1"], **config}}
+
+
+def test_the_base_plus_one_layer_with_new_labels_is_accepted() -> None:
+    base = _image(["a", "b"], Labels=None)
+    built = _image(["a", "b", "c"], Labels={"x": "y"}, Image="sha256:parent")
+    assert image_inputs.compare_base(base, built).startswith("ok:")
+
+
+@pytest.mark.parametrize(
+    ("layers", "config", "message"),
+    [
+        (["a", "b"], {}, "adds 0 layers"),
+        (["a", "b", "c", "d"], {}, "adds 2 layers"),
+        (["a", "x", "c"], {}, "do not start with the base's"),
+        (["a", "b", "c"], {"Env": ["A=1", "PGDATA=/tmp"]}, "config: Env"),
+        (["a", "b", "c"], {"Entrypoint": ["/bin/sh"]}, "config: Entrypoint"),
+        (["a", "b", "c"], {"User": "root"}, "config: User"),
+    ],
+)
+def test_an_image_that_departs_from_its_base_is_refused(layers: list[str], config: dict[str, object], message: str) -> None:
+    with pytest.raises(AssertionError, match=message):
+        image_inputs.compare_base(_image(["a", "b"]), _image(layers, **config))
+
+
+def test_compare_base_reads_inspect_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "base.json").write_text(json.dumps([_image(["a"])]))
+    (tmp_path / "image.json").write_text(json.dumps([_image(["a", "b"])]))
+    assert image_inputs.main(["compare-base", str(tmp_path / "base.json"), str(tmp_path / "image.json")]) == 0
+    assert capsys.readouterr().out.startswith("ok:")
+
+
+def test_the_smoke_script_compares_the_image_with_its_base() -> None:
+    script = (ROOT / "scripts/smoke-image.sh").read_text()
+    assert "image_inputs.py compare-base" in script
+
+
+def test_pgvector_version_is_the_bare_release(capsys: pytest.CaptureFixture[str]) -> None:
+    assert image_inputs.main(["pgvector-version"]) == 0
+    assert capsys.readouterr().out.strip() == image_inputs.check().pgvector_version.removeprefix("v")

@@ -3,15 +3,27 @@ name: Publish image
 on:
   push:
     tags: ["v*"]
+  # Smoke-tests an already published tag by hand, from release/18: it builds, publishes, attests and
+  # moves nothing (the publish job is skipped and the test job is read-only).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag to smoke-test, e.g. v18.7.0"
+        required: true
+        type: string
 
 permissions:
   contents: read
-  packages: write
-  id-token: write
-  attestations: write
 
 jobs:
   publish:
+    # Only a pushed tag publishes; a by-hand run only tests what is already published.
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     uses: groovemap-music/automation/.github/workflows/reusable-release.yml@8e00573c94eac5e4f9a5cad6b989b51f6572fde5 # v0.1.0
     with:
       repository-name: postgres
@@ -22,3 +34,128 @@ jobs:
       publish-image: true
       build-context: .
       dockerfile: Dockerfile
+
+  # The reusable workflow publishes each platform's image and the index without ever starting
+  # them, and CI's smoke test runs only on amd64. This job runs the image that was published, on
+  # each platform's native runner, and fails the release if it does not work. `just lint` refuses a
+  # release.yml that drops a published platform from it (scripts/release_smoke.py).
+  smoke:
+    name: Smoke-test published ${{ matrix.platform }} image
+    needs: publish
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped')) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+    steps:
+      # The tag is validated before anything uses it, and reaches every later step only through an
+      # environment variable, never interpolated into a shell command.
+      - name: Validate the release tag
+        id: tag
+        shell: bash
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSHED_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "${EVENT_NAME}" == workflow_dispatch ]]; then tag="${DISPATCH_TAG}"; else tag="${PUSHED_TAG}"; fi
+          if [[ ! "${tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::the release tag must look like v18.7.0, not '${tag}'"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+      # This checkout supplies the workflow's own helper (release_smoke.py), as it stands on the
+      # ref that runs the workflow: the pushed tag, or release/18 for a by-hand run.
+      - name: Check out the workflow's source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag's own scripts, Dockerfile and pyproject know the base and pgvector that tag was
+      # built on and what its image must contain, so the smoke test runs from this copy: a later
+      # branch head's Dockerfile may name a later base and would fail an older release for the wrong reason.
+      - name: Check out the tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: tagged
+          persist-credentials: false
+
+      - name: Verify native runner
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          RUNNER_ARCHITECTURE: ${{ runner.arch }}
+          RUNNER_OPERATING_SYSTEM: ${{ runner.os }}
+        run: |
+          case "${PLATFORM}" in
+            linux/amd64) expected_architecture=X64 ;;
+            linux/arm64) expected_architecture=ARM64 ;;
+            *)
+              echo "::error::unsupported image platform: ${PLATFORM}"
+              exit 1
+              ;;
+          esac
+          if [[ "${RUNNER_OPERATING_SYSTEM}" != "Linux" || "${RUNNER_ARCHITECTURE}" != "${expected_architecture}" ]]; then
+            echo "::error::${PLATFORM} must run on a native Linux ${expected_architecture} runner, not ${RUNNER_OPERATING_SYSTEM} ${RUNNER_ARCHITECTURE}"
+            exit 1
+          fi
+
+      - name: Log in to GHCR
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io --username "${GHCR_USER}" --password-stdin
+
+      - name: Resolve the published platform image
+        id: image
+        shell: bash
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/postgres
+          TAG: ${{ steps.tag.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          index="$(docker buildx imagetools inspect --raw "${IMAGE}:${TAG}")"
+          digest="$(printf '%s' "${index}" | python3 scripts/release_smoke.py platform-digest "${PLATFORM}")"
+          echo "reference=${IMAGE}@${digest}" >> "${GITHUB_OUTPUT}"
+
+      # docker run used to download the image as a side effect; smoke-image.sh now refuses an image
+      # that is not present, so the exact digest about to be tested is downloaded here.
+      - name: Download the published image
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+        run: |
+          if ! docker pull --quiet "${IMAGE}" >/dev/null; then
+            echo "::error::could not download the published image ${IMAGE}; it was not tested"
+            exit 1
+          fi
+
+      # smoke-image.sh compares the image with the base it names and no longer downloads that base,
+      # so the release downloads it here, and a Docker Hub failure reads as what it is, not as a bad image.
+      - name: Download the base image
+        shell: bash
+        working-directory: tagged
+        run: |
+          base="$(python3 scripts/image_inputs.py base)"
+          if ! docker pull --quiet "${base}" >/dev/null; then
+            echo "::error::could not download the base image ${base} (Docker Hub, anonymous); the published image was not tested"
+            exit 1
+          fi
+
+      - name: Smoke-test the published image
+        shell: bash
+        working-directory: tagged
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+          SKIP_BUILD: "1"
+        run: bash scripts/smoke-image.sh

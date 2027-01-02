@@ -19,6 +19,7 @@ import sys
 import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +95,29 @@ def postgres_version(version: str) -> str:
     match = VERSION.fullmatch(version)
     assert match, f"a release version is vMAJOR.MINOR.REVISION, with MAJOR.MINOR the PostgreSQL release: {version!r}"
     return match["postgres"]
+
+
+def compare_base(base: dict[str, Any], image: dict[str, Any]) -> str:
+    """A summary line if `image` is `base` plus exactly one layer and the same config, else an AssertionError.
+
+    Both arguments are one `docker image inspect` entry. The Dockerfile policy cannot see what a RUN
+    does to the filesystem, so the built image is held to the base: its layers are the first of the
+    image's, exactly one layer was added, and `.Config` (entrypoint, user, env, volumes, ports, ...)
+    is the base's apart from Labels, which the image sets, and `Image`, the builder's record of the
+    parent image id.
+    """
+    base_layers = base["RootFS"]["Layers"]
+    image_layers = image["RootFS"]["Layers"]
+    assert image_layers[: len(base_layers)] == base_layers, "the image's layers do not start with the base's: it is not built on the pinned base"
+    assert len(image_layers) == len(base_layers) + 1, (
+        f"the image adds {len(image_layers) - len(base_layers)} layers to the base; it adds exactly one (the pgvector RUN)"
+    )
+    ignored = {"Labels", "Image"}
+    base_config = {key: value for key, value in base["Config"].items() if key not in ignored}
+    image_config = {key: value for key, value in image["Config"].items() if key not in ignored}
+    changed = sorted(key for key in base_config.keys() | image_config.keys() if base_config.get(key) != image_config.get(key))
+    assert not changed, f"the image changes the base's config: {', '.join(changed)}"
+    return f"ok: the image is the pinned base plus one layer, with the base's config apart from Labels ({len(base_layers)} base layers)"
 
 
 def notices(inputs: ImageInputs) -> dict[str, object]:
@@ -209,13 +233,23 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["base"]:
         print(check().base_reference)
         return 0
+    if argv[:1] == ["compare-base"] and len(argv) == 3:
+        base, image = (json.loads(Path(name).read_text())[0] for name in argv[1:])
+        print(compare_base(base, image))
+        return 0
     if argv[:1] == ["baseline"] and len(argv) <= 2:
         print(baseline(ref=argv[1]) if len(argv) == 2 else baseline())
         return 0
     if argv == ["postgres-version"]:
         print(postgres_version(release_version(ROOT)))
         return 0
-    print("usage: image_inputs.py check | base | baseline [<ref>] | postgres-version | release", file=sys.stderr)
+    if argv == ["pgvector-version"]:
+        print(check().pgvector_version.removeprefix("v"))
+        return 0
+    print(
+        "usage: image_inputs.py check | base | compare-base <base.json> <image.json> | pgvector-version | baseline [<ref>] | postgres-version | release",
+        file=sys.stderr,
+    )
     return 2
 
 

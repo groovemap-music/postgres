@@ -18,6 +18,7 @@ format-check:
 lint:
     uv run ruff check .
     uv run python scripts/image_inputs.py check
+    uv run python scripts/release_smoke.py check
     python3 -I -B scripts/automation_pin.py check
 
 typecheck:
