@@ -161,7 +161,7 @@ def instruction_lines(dockerfile: str) -> list[tuple[str, str, int]]:
     pending = ""
     start = 0
     for number, raw in enumerate(dockerfile.split("\n"), 1):
-        line = raw.strip()
+        line = raw.strip(" \t")
         if not line or line.startswith("#"):
             continue
         continued = line.endswith("\\")
@@ -186,7 +186,7 @@ def instructions(dockerfile: str) -> list[tuple[str, str]]:
 # Characters BuildKit and this parser could read differently: carriage returns, other line and
 # paragraph separators, vertical tab, form feed, zero-width and format characters. Only LF ends a line
 # and only a space or tab separates.
-_HIDDEN = ("Cc", "Cf", "Zl", "Zp")
+_HIDDEN = ("Cc", "Cf", "Zl", "Zp", "Zs")
 # A parser directive, as BuildKit reads it (`# key=value`, any case, any spacing), and the three it acts on.
 DIRECTIVE = re.compile(r"#\s*(?P<key>[a-zA-Z][a-zA-Z0-9]*)\s*=\s*(?P<value>.+?)\s*")
 ACTIVE_DIRECTIVE = re.compile(r"#\s*(?:syntax|escape|check)\s*=", re.IGNORECASE)
@@ -203,23 +203,23 @@ def check_text(dockerfile: str) -> None:
     lines = dockerfile.split("\n")
     for number, text in enumerate(lines, 1):
         for character in text:
-            if character not in " \t" and unicodedata.category(character) in _HIDDEN:
+            if character not in " \t" and (character.isspace() or unicodedata.category(character) in _HIDDEN):
                 raise PolicyError(
                     f"Dockerfile:{number}: U+{ord(character):04X} is not allowed; only LF ends a line and only a space or tab separates"
                 )
-        stripped = text.strip()
+        stripped = text.strip(" \t")
         if not stripped.startswith("#") and stripped.endswith("\\\\"):
             raise PolicyError(f"Dockerfile:{number}: a line ends in two backslashes; BuildKit and this check could read it differently")
     for number, text in enumerate(lines, 1):
         if number == 1 and SYNTAX_LINE.match(dockerfile):
             continue
-        stripped = text.strip()
+        stripped = text.strip(" \t")
         if number == 1 and re.match(r"#\s*syntax\s*=", stripped, re.IGNORECASE):
             raise PolicyError("Dockerfile:1: the first line must pin its frontend: # syntax=docker/dockerfile:1@sha256:<digest>")
         if stripped.startswith("#") and ACTIVE_DIRECTIVE.match(stripped):
             raise PolicyError(f"Dockerfile:{number}: the only parser directive is the pinned `# syntax=` on line 1; found `{stripped[:40]}`")
     for number, text in enumerate(lines, 1):
-        stripped = text.strip()
+        stripped = text.strip(" \t")
         if not DIRECTIVE.fullmatch(stripped):
             break
         if number != 1 or not SYNTAX_LINE.match(dockerfile):
