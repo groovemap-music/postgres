@@ -324,6 +324,30 @@ def test_text_that_buildkit_and_this_check_could_read_differently_is_refused(mut
     _everything_refused(mutated)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # BuildKit drops the comment up to the LF, and the commit check with it; text mode showed this check both.
+        DOCKERFILE.replace('    && test "$(git', '    # note\r    && test "$(git').encode(),
+        DOCKERFILE.replace("\n", "\r\n").encode(),
+    ],
+    ids=["lone-cr", "crlf"],
+)
+def test_a_carriage_return_in_the_file_on_disk_is_refused(tmp_path: Path, text: bytes) -> None:
+    root = _copy_repo(tmp_path)
+    assert b"\r" in text
+    (root / "Dockerfile").write_bytes(text)
+    with pytest.raises(PolicyError, match=r"^Dockerfile:\d+: U\+000D is not allowed"):
+        image_inputs.check(root)
+
+
+def test_a_dockerfile_that_is_not_utf_8_is_refused(tmp_path: Path) -> None:
+    root = _copy_repo(tmp_path)
+    (root / "Dockerfile").write_bytes(b"# \xff\n" + DOCKERFILE.encode())
+    with pytest.raises(PolicyError, match="not UTF-8"):
+        image_inputs.check(root)
+
+
 def test_the_pins_are_read_by_the_parser_the_recipe_uses() -> None:
     doubled = DOCKERFILE.replace(GOOD_COMMIT, GOOD_COMMIT + f"\narg PGVECTOR_COMMIT={BAD_COMMIT}")
     with pytest.raises(PolicyError, match="exactly one `ARG PGVECTOR_COMMIT="):

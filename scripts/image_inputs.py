@@ -181,6 +181,19 @@ def check_text(dockerfile: str) -> None:
             raise PolicyError(f"Dockerfile:{number}: the only parser directive is the pinned `# syntax=` on line 1; found `{stripped[:40]}`")
 
 
+def decode_dockerfile(content: bytes) -> str:
+    """A Dockerfile's text with its line endings as they are on disk, or a PolicyError if it is not UTF-8.
+
+    Python's text mode turns a carriage return into a newline, which BuildKit does not: a step behind
+    `# note<CR>` is a comment to BuildKit and a step to the checks. `check_text` refuses it only if it
+    gets here.
+    """
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError as unreadable:
+        raise PolicyError(f"the Dockerfile is not UTF-8: {unreadable}") from None
+
+
 def checked_lines(dockerfile: str) -> list[tuple[str, str, int]]:
     """`instruction_lines` of a Dockerfile whose text passes `check_text`: the one parser every check reads."""
     check_text(dockerfile)
@@ -416,7 +429,7 @@ def syntax(dockerfile: str) -> tuple[str, str]:
 
 def check(root: Path = ROOT, dockerfile: str | None = None) -> ImageInputs:
     """Every static check on root's Dockerfile, or on `dockerfile` in its place."""
-    dockerfile = (root / "Dockerfile").read_text() if dockerfile is None else dockerfile
+    dockerfile = decode_dockerfile((root / "Dockerfile").read_bytes()) if dockerfile is None else dockerfile
     inputs = parse(dockerfile)
     syntax(dockerfile)
     check_build_recipe(dockerfile)
@@ -543,9 +556,9 @@ def baseline(root: Path = ROOT, ref: str = BASELINE_REF) -> str:
     an index built under the previous base is read under the new image. Without `ref` (a fresh
     clone with no remote, or the first commit) the proof falls back to this Dockerfile's base.
     """
-    git = subprocess.run(["git", "-C", str(root), "show", f"{ref}:Dockerfile"], capture_output=True, text=True, check=False)  # noqa: S603, S607
-    dockerfile = git.stdout if git.returncode == 0 else (root / "Dockerfile").read_text()
-    return parse(dockerfile).base_reference
+    git = subprocess.run(["git", "-C", str(root), "show", f"{ref}:Dockerfile"], capture_output=True, check=False)  # noqa: S603, S607
+    content = git.stdout if git.returncode == 0 else (root / "Dockerfile").read_bytes()
+    return parse(decode_dockerfile(content)).base_reference
 
 
 def release_version(root: Path = ROOT, ref_name: str | None = None) -> str:

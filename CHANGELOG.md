@@ -8,7 +8,7 @@
   eight `RUN` steps, `LABEL`s with known keys, and the pins read by the same parser. Before, an added `wget`,
   `ENV` or `ENTRYPOINT`, a second name on an `ARG`, or a second, lower-case `ARG PGVECTOR_COMMIT` passed
   `just check`. Parser directives other than the pinned `# syntax=`, hidden line separators and Unicode
-  spaces (such as U+00A0) are refused, because BuildKit and the check could read them differently.
+  spaces (such as U+00A0), and carriage returns in the file on disk, are refused, because BuildKit and the check could read them differently.
 - `just check` refuses an `io.groovemap.pgvector.version` or `io.groovemap.pgvector.commit` label that does
   not take its value from `PGVECTOR_VERSION` or `PGVECTOR_COMMIT`.
 - The policy gates (`image_inputs.py`, `release_smoke.py`) no longer use Python `assert`, so `python -O` or
