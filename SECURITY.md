@@ -32,15 +32,14 @@ Two release lines are maintained, each from its own branch (see the README's "Re
 | line | branch | base | supported |
 |---|---|---|---|
 | `v19.x.y` | `main` | `postgres:19-alpine` | yes |
-| `v18.x.y` | `release/18` | `postgres:18-alpine` | yes |
+| `v18.x.y` | `release/18` | `postgres:18-alpine` | until 2027-03-31 |
 
 A fix is released as a new version on its line: the next revision (`v<MAJOR>.<MINOR>.<y+1>`), or
 `v<MAJOR.MINOR>.0` when the base moves to a new PostgreSQL minor. Earlier releases do not get it, so
 move to the newest release of your line and pin its index digest. Moving between lines is a
 `pg_upgrade` migration, not an update.
 
-> **Owner to fill in:** how long `v18.x.y` stays supported (an end date, or the event that ends it).
-> Nothing in this repository states one yet.
+`v18.x.y` is supported until 2027-03-31.
 
 ## How a fix reaches a release
 
@@ -63,8 +62,8 @@ Dependabot ecosystem reads. The weekly scheduled CI run's `pgvector-current` job
 pgvector release exists; a maintainer then bumps both pins and releases it. Nothing opens that bump
 automatically.
 
-> **Owner to fill in:** the target time from a pgvector security release to a release of this image.
-> Nothing in this repository states one yet.
+A release of this image follows a pgvector security release within 14 days, counted from the pgvector
+release that fixes the vulnerability.
 
 **Image scanning.** CI does not scan the built image for known vulnerabilities. A fix in the base
 image or in pgvector reaches this image only through the pin checks above.

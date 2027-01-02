@@ -15,6 +15,8 @@ DEPENDABOT = (ROOT / ".github/dependabot.yml").read_text()
 ADVISORY_FORM = "https://github.com/groovemap-music/postgres/security/advisories/new"
 LINE = re.compile(r"^\| `(?P<line>v\d+\.x\.y)` \| `(?P<branch>[\w./-]+)` \| `(?P<base>postgres:\d+-alpine)` \|", re.MULTILINE)
 WINDOW = re.compile(r"\*\*at most (\d+) days\*\*")
+SUPPORT_END = re.compile(r"supported until (\d{4}-\d{2}-\d{2})")
+BLANK = re.compile(r"owner to fill|fill in|\bTODO\b|\bTBD\b|states one yet", re.IGNORECASE)
 SCANNERS = re.compile(r"trivy|grype|scout|scan-action|upload-sarif|security-events", re.IGNORECASE)
 
 
@@ -38,6 +40,21 @@ def test_supported_lines_are_the_readmes_release_lines() -> None:
     supported = [m.group("line", "branch", "base") for m in LINE.finditer(_section(_policy(), "Supported versions"))]
     released = [m.group("line", "branch", "base") for m in LINE.finditer(_section(README, "Release lines"))]
     assert supported == released == [("v19.x.y", "main", "postgres:19-alpine"), ("v18.x.y", "release/18", "postgres:18-alpine")]
+
+
+def test_it_leaves_no_blank_for_the_owner() -> None:
+    assert BLANK.findall(_policy()) == []
+
+
+def test_the_18_lines_support_end_is_the_readmes() -> None:
+    policy = _section(_policy(), "Supported versions")
+    assert SUPPORT_END.findall(policy) == SUPPORT_END.findall(_section(README, "Release lines")) == ["2027-03-31"]
+    assert "| `v18.x.y` | `release/18` | `postgres:18-alpine` | until 2027-03-31 |" in policy
+
+
+def test_a_pgvector_security_release_has_a_target() -> None:
+    policy = " ".join(_section(_policy(), "How a fix reaches a release").split())
+    assert "follows a pgvector security release within 14 days, counted from the pgvector release that fixes" in policy
 
 
 def test_the_base_rebuild_window_is_the_readmes() -> None:

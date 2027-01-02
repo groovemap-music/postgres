@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- `SECURITY.md` states the two dates it left blank: `v18.x.y` is supported until 2027-03-31 (the README's
+  "Release lines" says so too), and a release follows a pgvector security release within 14 days,
+  counted from the pgvector release that fixes the vulnerability.
 - The Dockerfile check now accepts exactly the pgvector build's eight `RUN` steps instead of refusing a list of
   bad ones. Before, a `wget` inside a `test`, a single `&`, a second `git clone`, a setuid `install` and a
   redirect into `/docker-entrypoint-initdb.d` all passed `just check`. Any other command, separator,

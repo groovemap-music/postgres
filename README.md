@@ -117,7 +117,8 @@ Two PostgreSQL majors are maintained, each from its own branch:
 | `v18.x.y` | `release/18` | `postgres:18-alpine` |
 
 `release/18` is for servers still on PostgreSQL 18, including a rollback target kept from before an
-upgrade, so they keep getting base updates. Dependabot reads its configuration only from `main`,
+upgrade, so they keep getting base updates; it is supported until 2027-03-31.
+Dependabot reads its configuration only from `main`,
 whose `.github/dependabot.yml` has a second docker entry with `target-branch: release/18`. That
 entry covers the base image only: other dependency updates on `release/18` are made by hand.
 Neither line changes major by a bump. A major move needs `pg_upgrade`: that includes moving a
