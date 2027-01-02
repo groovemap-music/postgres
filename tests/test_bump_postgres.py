@@ -11,6 +11,7 @@ import pytest
 import bump_postgres
 import image_inputs
 import readme_usage
+from policy import PolicyError
 
 
 if TYPE_CHECKING:
@@ -89,7 +90,7 @@ def test_a_changelog_without_an_unreleased_section_gets_one(tmp_path: Path) -> N
 def test_a_bump_that_is_not_a_newer_minor_is_refused_and_changes_nothing(tmp_path: Path, target: str, message: str) -> None:
     root = _scratch(tmp_path)
     before = {name: (root / name).read_text() for name in FILES}
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(PolicyError, match=message):
         bump_postgres.bump(root, target, TAGS)
     assert {name: (root / name).read_text() for name in FILES} == before
 
@@ -98,7 +99,7 @@ def test_a_lock_out_of_step_with_pyproject_is_refused(tmp_path: Path) -> None:
     root = _scratch(tmp_path)
     lock = root / "uv.lock"
     lock.write_text(lock.read_text().replace('version = "19.0.2"', 'version = "19.0.1"'))
-    with pytest.raises(AssertionError, match=r"uv\.lock records groovemap-postgres 19\.0\.1"):
+    with pytest.raises(PolicyError, match=r"uv\.lock records groovemap-postgres 19\.0\.1"):
         bump_postgres.bump(root, "19.1", TAGS)
 
 
@@ -126,7 +127,7 @@ def test_a_dependabot_minor_bump_also_syncs_the_base_labels(tmp_path: Path) -> N
     old = image_inputs.check(root).base_digest
     bumped = (root / "Dockerfile").read_text().replace(f"@sha256:{old}\n", f"@sha256:{'d' * 64}\n")
     (root / "Dockerfile").write_text(bumped)
-    with pytest.raises(AssertionError, match="just sync-base-labels"):
+    with pytest.raises(PolicyError, match="just sync-base-labels"):
         image_inputs.check(root)
     done = bump_postgres.bump(root, "19.1", TAGS)
     assert "Dockerfile" in done.files

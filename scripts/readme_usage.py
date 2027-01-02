@@ -24,6 +24,9 @@ import sys
 import tomllib
 from pathlib import Path
 
+import policy
+from policy import PolicyError
+
 
 ROOT = Path(__file__).resolve().parents[1]
 README = Path("README.md")
@@ -44,7 +47,8 @@ SIGNER = re.compile(
 def release_version(text: str) -> tuple[int, int, int]:
     """(major, minor, revision) of a vX.Y.Z tag."""
     match = RELEASE_TAG.fullmatch(text)
-    assert match, f"a release tag is vMAJOR.MINOR.REVISION, not {text!r}"
+    if not match:
+        raise PolicyError(f"a release tag is vMAJOR.MINOR.REVISION, not {text!r}")
     return int(match[1]), int(match[2]), int(match[3])
 
 
@@ -57,7 +61,8 @@ def newest_tag(tags: list[str], major: int) -> str | None:
 def signer_workflow(workflow: str) -> str:
     """The reusable workflow that release.yml calls, which signs the attestations it creates."""
     found = {match["workflow"] for match in SIGNER.finditer(workflow)}
-    assert len(found) == 1, f"release.yml must call one reusable-release.yml pinned to a commit; found {len(found)}"
+    if len(found) != 1:
+        raise PolicyError(f"release.yml must call one reusable-release.yml pinned to a commit; found {len(found)}")
     return found.pop()
 
 
@@ -71,34 +76,43 @@ def joined(block: str) -> str:
 
 
 def check(readme: str, version: str, workflow: str, tags: list[str]) -> str:
-    """The tag the README names, or an AssertionError naming what is stale or missing."""
+    """The tag the README names, or a PolicyError naming what is stale or missing."""
     named = sorted({match["tag"] for match in IMAGE_TAG.finditer(readme)})
-    assert named, f"README.md names no {IMAGE}:<tag>; a reader needs the exact tag to pull"
-    assert len(named) == 1, f"README.md names {IMAGE} at more than one tag: {', '.join(named)}"
+    if not named:
+        raise PolicyError(f"README.md names no {IMAGE}:<tag>; a reader needs the exact tag to pull")
+    if len(named) != 1:
+        raise PolicyError(f"README.md names {IMAGE} at more than one tag: {', '.join(named)}")
     tag = named[0]
     current = release_version(tag)
-    assert tag == f"v{version}", f"README.md names {IMAGE}:{tag}, but pyproject.toml's version is {version}, so the next release is v{version}"
+    if tag != f"v{version}":
+        raise PolicyError(f"README.md names {IMAGE}:{tag}, but pyproject.toml's version is {version}, so the next release is v{version}")
     newest = newest_tag(tags, current[0])
-    assert newest is None or release_version(newest) <= current, (
-        f"README.md names {IMAGE}:{tag}, but {newest} is released; bump the version and README.md together"
-    )
+    if not (newest is None or release_version(newest) <= current):
+        raise PolicyError(f"README.md names {IMAGE}:{tag}, but {newest} is released; bump the version and README.md together")
     image = f"{IMAGE}:{tag}"
     shell = [joined(block) for block in blocks(readme, "bash")]
     commands = [line.strip() for block in shell for line in block.splitlines()]
-    assert f"docker pull {image}" in commands, f"README.md must show `docker pull {image}`"
+    if f"docker pull {image}" not in commands:
+        raise PolicyError(f"README.md must show `docker pull {image}`")
     runs = [line for line in commands if line.startswith("docker run ") and image in line]
-    assert runs, f"README.md must show a `docker run` of {image}"
+    if not runs:
+        raise PolicyError(f"README.md must show a `docker run` of {image}")
     for setting in SETTINGS:
-        assert all(f"-c {setting}" in line for line in runs), f"README.md's `docker run` must pass -c {setting}"
+        if not all(f"-c {setting}" in line for line in runs):
+            raise PolicyError(f"README.md's `docker run` must pass -c {setting}")
     composes = [block for block in blocks(readme, "yaml") if re.search(rf"^[ \t]*image:[ \t]*{re.escape(image)}[ \t]*$", block, re.MULTILINE)]
-    assert composes, f"README.md must show a Compose service with `image: {image}`"
+    if not composes:
+        raise PolicyError(f"README.md must show a Compose service with `image: {image}`")
     for setting in SETTINGS:
-        assert all(f'"-c", "{setting}"' in block for block in composes), f"README.md's Compose service must pass -c {setting}"
+        if not all(f'"-c", "{setting}"' in block for block in composes):
+            raise PolicyError(f"README.md's Compose service must pass -c {setting}")
     verifies = [line for line in commands if line.startswith(f"gh attestation verify oci://{image} ")]
-    assert verifies, f"README.md must show `gh attestation verify oci://{image}`"
+    if not verifies:
+        raise PolicyError(f"README.md must show `gh attestation verify oci://{image}`")
     signer = signer_workflow(workflow)
     for flag in (f"--repo {REPOSITORY}", f"--signer-workflow {signer}", f"--source-ref refs/tags/{tag}"):
-        assert all(f" {flag}" in f"{line} " for line in verifies), f"README.md's `gh attestation verify` must pass {flag}"
+        if not all(f" {flag}" in f"{line} " for line in verifies):
+            raise PolicyError(f"README.md's `gh attestation verify` must pass {flag}")
     return tag
 
 
@@ -107,12 +121,12 @@ def git_tags(root: Path) -> list[str]:
 
     def git(*args: str) -> str:
         done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)  # noqa: S603, S607
-        assert done.returncode == 0, f"git {' '.join(args)} failed: {done.stderr.strip()}"
+        if done.returncode != 0:
+            raise PolicyError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
         return done.stdout
 
-    assert git("rev-parse", "--is-shallow-repository").strip() == "false", (
-        "a shallow clone may lack the release tags; fetch full history and tags (git fetch --unshallow --tags)"
-    )
+    if git("rev-parse", "--is-shallow-repository").strip() != "false":
+        raise PolicyError("a shallow clone may lack the release tags; fetch full history and tags (git fetch --unshallow --tags)")
     return git("tag", "--list", "v*").split()
 
 
@@ -127,4 +141,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(policy.run(main, sys.argv[1:]))

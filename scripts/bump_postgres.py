@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import image_inputs
+import policy
 import readme_usage
+from policy import PolicyError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,14 +46,16 @@ class Bump:
 
 def _replace_once(text: str, old: str, new: str, where: str) -> str:
     count = text.count(old)
-    assert count == 1, f"{where}: expected exactly one {old!r}, found {count}"
+    if count != 1:
+        raise PolicyError(f"{where}: expected exactly one {old!r}, found {count}")
     return text.replace(old, new)
 
 
 def lock_version(lock: str) -> str:
     """The version uv.lock records for this project."""
     found = re.findall(rf'^\[\[package\]\]\nname = "{re.escape(PROJECT)}"\nversion = "(?P<version>[^"]+)"$', lock, re.MULTILINE)
-    assert len(found) == 1, f"uv.lock must have exactly one {PROJECT} package entry; found {len(found)}"
+    if len(found) != 1:
+        raise PolicyError(f"uv.lock must have exactly one {PROJECT} package entry; found {len(found)}")
     return found[0]
 
 
@@ -63,29 +67,35 @@ def changelog_entry(target: str, old_postgres: str, version: str, base: str) -> 
 
 
 def plan(root: Path, target: str, tags: list[str]) -> Bump:
-    """The edited files for a bump to PostgreSQL `target`, or an AssertionError naming why not."""
+    """The edited files for a bump to PostgreSQL `target`, or a PolicyError naming why not."""
     match = POSTGRES.fullmatch(target)
-    assert match, f"pass the PostgreSQL release as MAJOR.MINOR, the way SHOW server_version prints it (e.g. 19.1), not {target!r}"
+    if not match:
+        raise PolicyError(f"pass the PostgreSQL release as MAJOR.MINOR, the way SHOW server_version prints it (e.g. 19.1), not {target!r}")
     pyproject = (root / "pyproject.toml").read_text()
     old = tomllib.loads(pyproject)["project"]["version"]
     old_postgres = image_inputs.postgres_version(old)
     old_major, old_minor = (int(part) for part in old_postgres.split("."))
     major, minor = int(match["major"]), int(match["minor"])
-    assert major == old_major, (
-        f"PostgreSQL {target} is another major than {old_postgres}: a move between majors is a pg_upgrade migration, not a bump (`just collation-proof`)"
-    )
-    assert minor > old_minor, f"pyproject.toml's version {old} already carries PostgreSQL {old_postgres}; {target} is not a newer minor"
+    if major != old_major:
+        raise PolicyError(
+            f"PostgreSQL {target} is another major than {old_postgres}: a move between majors is a pg_upgrade migration, not a bump (`just collation-proof`)"
+        )
+    if not (minor > old_minor):
+        raise PolicyError(f"pyproject.toml's version {old} already carries PostgreSQL {old_postgres}; {target} is not a newer minor")
     dockerfile = (root / "Dockerfile").read_text()
     synced = image_inputs.sync_labels(dockerfile)
     inputs = image_inputs.check(root, dockerfile=synced)
-    assert inputs.base_tag.split(".")[0].split("-")[0] == str(major), f"the Dockerfile's base {inputs.base_tag} is not PostgreSQL {major}"
+    if inputs.base_tag.split(".")[0].split("-")[0] != str(major):
+        raise PolicyError(f"the Dockerfile's base {inputs.base_tag} is not PostgreSQL {major}")
     new = f"{target}.0"
 
     lock = (root / "uv.lock").read_text()
-    assert lock_version(lock) == old, f"uv.lock records {PROJECT} {lock_version(lock)}, but pyproject.toml says {old}; fix that first"
+    if lock_version(lock) != old:
+        raise PolicyError(f"uv.lock records {PROJECT} {lock_version(lock)}, but pyproject.toml says {old}; fix that first")
     readme = (root / "README.md").read_text()
     workflow = (root / readme_usage.WORKFLOW).read_text()
-    assert readme_usage.check(readme, old, workflow, tags) == f"v{old}"
+    if readme_usage.check(readme, old, workflow, tags) != f"v{old}":
+        raise PolicyError(f"README.md does not name v{old} as the current release; fix that first")
     changelog = (root / "CHANGELOG.md").read_text()
 
     files = {
@@ -113,12 +123,17 @@ def _unreleased(changelog: str, entry: str) -> str:
 
 def verify(files: dict[str, str], version: str, target: str, workflow: str, tags: list[str]) -> None:
     """The four files agree on `version`, which carries PostgreSQL `target`."""
-    assert tomllib.loads(files["pyproject.toml"])["project"]["version"] == version
-    assert image_inputs.postgres_version(version) == target
-    assert lock_version(files["uv.lock"]) == version
-    assert readme_usage.check(files["README.md"], version, workflow, tags) == f"v{version}"
+    if tomllib.loads(files["pyproject.toml"])["project"]["version"] != version:
+        raise PolicyError(f"pyproject.toml's version is not {version}")
+    if image_inputs.postgres_version(version) != target:
+        raise PolicyError(f"{version} does not carry PostgreSQL {target}")
+    if lock_version(files["uv.lock"]) != version:
+        raise PolicyError(f"uv.lock's version is not {version}")
+    if readme_usage.check(files["README.md"], version, workflow, tags) != f"v{version}":
+        raise PolicyError(f"README.md does not name v{version}")
     unreleased = files["CHANGELOG.md"].partition(UNRELEASED)[2].split("\n## ", 1)[0]
-    assert f"`just bump-postgres {target}`" in unreleased, "CHANGELOG.md's Unreleased section must record the bump"
+    if f"`just bump-postgres {target}`" not in unreleased:
+        raise PolicyError("CHANGELOG.md's Unreleased section must record the bump")
 
 
 def bump(root: Path, target: str, tags: list[str]) -> Bump:
@@ -141,4 +156,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(policy.run(main, sys.argv[1:]))

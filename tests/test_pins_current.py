@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import image_inputs
+from policy import PolicyError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,7 @@ def test_the_newest_release_at_its_commit_passes() -> None:
 
 def test_a_newer_release_fails_naming_the_tag() -> None:
     # The finding: nothing told anyone when pgvector released; v1.0.0 is out and the pin is v0.8.7.
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(PolicyError) as raised:
         image_inputs.pgvector_current(_pinned(), LS_REMOTE_100)
     message = str(raised.value)
     assert message.startswith(f"pgvector v1.0.0 is released at commit {V100}, but the Dockerfile pins v0.8.7.")
@@ -63,14 +64,14 @@ def test_a_newer_release_fails_naming_the_tag() -> None:
 
 
 def test_every_release_since_the_pin_is_named_and_the_newest_wins() -> None:
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(PolicyError) as raised:
         image_inputs.pgvector_current(_pinned("v0.8.6", V086), LS_REMOTE_100)
     assert f"pgvector v1.0.0 is released at commit {V100}, but the Dockerfile pins v0.8.6 (new since then: v0.8.7, v1.0.0)" in str(raised.value)
 
 
 def test_releases_compare_as_numbers_not_text() -> None:
     ls_remote = LS_REMOTE_087 + f"{'a' * 40}\trefs/tags/v0.10.0\n{'b' * 40}\trefs/tags/v0.9.0\n"
-    with pytest.raises(AssertionError, match=r"pgvector v0\.10\.0 is released .* \(new since then: v0\.9\.0, v0\.10\.0\)"):
+    with pytest.raises(PolicyError, match=r"pgvector v0\.10\.0 is released .* \(new since then: v0\.9\.0, v0\.10\.0\)"):
         image_inputs.pgvector_current(_pinned(), ls_remote)
 
 
@@ -84,13 +85,13 @@ def test_an_annotated_tag_is_checked_at_the_commit_it_peels_to() -> None:
     tag_object = "e" * 40
     ls_remote = f"{tag_object}\trefs/tags/v0.8.7\n{V087}\trefs/tags/v0.8.7^{{}}\n"
     assert image_inputs.pgvector_current(_pinned(), ls_remote).startswith("ok: ")
-    with pytest.raises(AssertionError, match=re.escape(f"tag v0.8.7 is commit {V087}")):
+    with pytest.raises(PolicyError, match=re.escape(f"tag v0.8.7 is commit {V087}")):
         image_inputs.pgvector_current(_pinned(commit=tag_object), ls_remote)
 
 
 def test_a_moved_tag_fails() -> None:
     moved = "1" * 40
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(PolicyError) as raised:
         image_inputs.pgvector_current(_pinned(), LS_REMOTE_087.replace(V087, moved))
     message = str(raised.value)
     assert f"pgvector's tag v0.8.7 is commit {moved}, but PGVECTOR_COMMIT is {V087}" in message
@@ -98,7 +99,7 @@ def test_a_moved_tag_fails() -> None:
 
 
 def test_a_moved_tag_and_a_newer_release_are_both_named() -> None:
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(PolicyError) as raised:
         image_inputs.pgvector_current(_pinned(commit=V086), LS_REMOTE_100)
     lines = str(raised.value).splitlines()
     assert len(lines) == 2
@@ -108,7 +109,7 @@ def test_a_moved_tag_and_a_newer_release_are_both_named() -> None:
 
 def test_a_deleted_tag_fails() -> None:
     ls_remote = LS_REMOTE_087.replace(f"{V087}\trefs/tags/v0.8.7\n", "")
-    with pytest.raises(AssertionError, match=r"PGVECTOR_VERSION v0\.8\.7 is no longer a tag"):
+    with pytest.raises(PolicyError, match=r"PGVECTOR_VERSION v0\.8\.7 is no longer a tag"):
         image_inputs.pgvector_current(_pinned(), ls_remote)
 
 
@@ -123,13 +124,13 @@ def test_a_deleted_tag_fails() -> None:
     ],
 )
 def test_output_that_is_not_ls_remote_is_refused(ls_remote: str, message: str) -> None:
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(PolicyError, match=message):
         image_inputs.pgvector_current(_pinned(), ls_remote)
 
 
 def test_the_build_must_clone_the_repository_the_check_reads() -> None:
     elsewhere = DOCKERFILE.replace("https://github.com/pgvector/pgvector.git", "https://example.com/pgvector.git")
-    with pytest.raises(AssertionError, match=re.escape("cloned at PGVECTOR_VERSION from https://github.com/pgvector/pgvector.git")):
+    with pytest.raises(PolicyError, match=re.escape("cloned at PGVECTOR_VERSION from https://github.com/pgvector/pgvector.git")):
         image_inputs.check_build_recipe(elsewhere)
 
 
@@ -162,14 +163,14 @@ def test_the_syntax_line_is_pinned_by_digest() -> None:
     ],
 )
 def test_a_loosened_or_missing_syntax_pin_is_refused(dockerfile: str) -> None:
-    with pytest.raises(AssertionError, match="first line must pin its frontend"):
+    with pytest.raises(PolicyError, match="first line must pin its frontend"):
         image_inputs.syntax(dockerfile)
 
 
 def test_check_refuses_a_loosened_syntax_pin(tmp_path: Path) -> None:
     (tmp_path / "Dockerfile").write_text(DOCKERFILE.replace(f"@sha256:{SYNTAX_PIN}", ""))
     (tmp_path / "NOTICE").write_text((ROOT / "NOTICE").read_text())
-    with pytest.raises(AssertionError, match="first line must pin its frontend"):
+    with pytest.raises(PolicyError, match="first line must pin its frontend"):
         image_inputs.check(tmp_path)
 
 
@@ -181,7 +182,7 @@ def test_the_frontend_the_tag_points_to_passes() -> None:
 
 def test_a_new_frontend_build_fails_naming_both_digests() -> None:
     index = _frontend()
-    with pytest.raises(AssertionError) as raised:
+    with pytest.raises(PolicyError) as raised:
         image_inputs.syntax_current(DOCKERFILE, index)
     message = str(raised.value)
     assert f"docker/dockerfile:1 now points to sha256:{hashlib.sha256(index).hexdigest()}" in message
@@ -191,7 +192,7 @@ def test_a_new_frontend_build_fails_naming_both_digests() -> None:
 
 def test_a_frontend_that_is_not_an_index_is_refused() -> None:
     index = _frontend(media_type="application/vnd.oci.image.manifest.v1+json")
-    with pytest.raises(AssertionError, match="not a multi-platform index"):
+    with pytest.raises(PolicyError, match="not a multi-platform index"):
         image_inputs.syntax_current(_with_syntax(index), index)
 
 
@@ -211,7 +212,7 @@ def test_ci_checks_pgvector_and_the_frontend_weekly() -> None:
 )
 def test_ci_without_a_weekly_pin_check_is_refused(old: str, message: str) -> None:
     assert old in CI
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(PolicyError, match=message):
         image_inputs.check_ci(CI.replace(old, ""))
 
 

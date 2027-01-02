@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The Dockerfile check now accepts exactly the pgvector build's eight `RUN` steps instead of refusing a list of
+  bad ones. Before, a `wget` inside a `test`, a single `&`, a second `git clone`, a setuid `install` and a
+  redirect into `/docker-entrypoint-initdb.d` all passed `just check`. Any other command, separator,
+  redirect, substitution or changed argument is refused, and the error names the Dockerfile line and the step.
+- The same check now holds the whole Dockerfile to one instruction sequence (`FROM`, `ARG PGVECTOR_VERSION=`,
+  `ARG PGVECTOR_COMMIT=`, the `RUN`, the bare `ARG`s `BUILD_DATE`, `VCS_REF` and `VERSION`, then `LABEL`s with
+  known keys) and reads the pins with the same parser the `RUN` check uses. Before, a second name on an `ARG`
+  (`ARG VERSION=1 MAKEFLAGS=--eval=...`) reached the build's environment, and a lower-case, indented or
+  repeated `ARG PGVECTOR_COMMIT` built one commit while the release evidence recorded another. A
+  `# escape=` line, any parser directive but the pinned `# syntax=`, carriage returns and other hidden line
+  separators are refused, because BuildKit and the check could read them differently.
+- The policy gates (`image_inputs.py`, `release_smoke.py`, `readme_usage.py`, `changelog_check.py`,
+  `bump_postgres.py`) no longer use Python `assert`, so `python -O` or `PYTHONOPTIMIZE=1` cannot turn them
+  off, and a refusal prints `error: <reason>` and exits 1 instead of a traceback. A test refuses a new
+  `assert` in `scripts/`.
+
 ## v19.0.5
 
 v19.0.4 was never published, so this is the first release with pgvector 1.0.0. Its Changed, Fixed and

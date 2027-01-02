@@ -21,6 +21,9 @@ import re
 import sys
 from pathlib import Path
 
+import policy
+from policy import PolicyError
+
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = Path(".github/workflows/release.yml")
@@ -39,7 +42,8 @@ def platform_digest(index: object, platform: str) -> str:
     The index must be a multi-platform index listing each platform once, with BuildKit's
     provenance attestation for the one asked for, as the reusable release workflow publishes it.
     """
-    assert isinstance(index, dict) and index.get("mediaType") in INDEX_TYPES, "the published tag is not a multi-platform index"
+    if not (isinstance(index, dict) and index.get("mediaType") in INDEX_TYPES):
+        raise PolicyError("the published tag is not a multi-platform index")
     manifests = [entry for entry in index.get("manifests", []) if isinstance(entry, dict)]
     images: dict[str, list[str]] = {}
     for entry in manifests:
@@ -48,58 +52,67 @@ def platform_digest(index: object, platform: str) -> str:
         found = entry.get("platform", {})
         images.setdefault(f"{found.get('os')}/{found.get('architecture')}", []).append(str(entry.get("digest", "")))
     digests = images.get(platform, [])
-    assert digests, f"the published index has no {platform} image; it lists {', '.join(sorted(images)) or 'nothing'}"
-    assert len(digests) == 1, f"the published index lists {platform} {len(digests)} times"
+    if not digests:
+        raise PolicyError(f"the published index has no {platform} image; it lists {', '.join(sorted(images)) or 'nothing'}")
+    if len(digests) != 1:
+        raise PolicyError(f"the published index lists {platform} {len(digests)} times")
     digest = digests[0]
-    assert DIGEST.fullmatch(digest), f"the published {platform} image digest is not an immutable sha256 digest: {digest!r}"
+    if not DIGEST.fullmatch(digest):
+        raise PolicyError(f"the published {platform} image digest is not an immutable sha256 digest: {digest!r}")
     attested = [
         entry
         for entry in manifests
         if entry.get("annotations", {}).get("vnd.docker.reference.type") == ATTESTATION
         and entry.get("annotations", {}).get("vnd.docker.reference.digest") == digest
     ]
-    assert len(attested) == 1, f"the published {platform} image has no BuildKit provenance attestation"
+    if len(attested) != 1:
+        raise PolicyError(f"the published {platform} image has no BuildKit provenance attestation")
     return digest
 
 
 def jobs(workflow: str) -> dict[str, str]:
     """Each top-level job of a workflow, by name, as the text of its body."""
     start = re.search(r"^jobs:[ \t]*\n", workflow, re.MULTILINE)
-    assert start, "release.yml has no jobs"
+    if not start:
+        raise PolicyError("release.yml has no jobs")
     return {match["name"]: match["body"] for match in JOB.finditer(workflow, start.end())}
 
 
 def check_workflow(workflow: str) -> list[str]:
-    """The platforms release.yml publishes and smoke-tests natively, or an AssertionError naming the gap."""
+    """The platforms release.yml publishes and smoke-tests natively, or a PolicyError naming the gap."""
     found = jobs(workflow)
-    assert "publish" in found, "release.yml must publish through a job named publish"
+    if "publish" not in found:
+        raise PolicyError("release.yml must publish through a job named publish")
     platforms_line = re.search(r"^      platforms:[ \t]*(?P<value>\S+)[ \t]*$", found["publish"], re.MULTILINE)
     platforms = platforms_line["value"].split(",") if platforms_line else ["linux/amd64"]
     for platform in platforms:
-        assert platform in NATIVE_RUNNERS, f"release.yml publishes {platform}, which has no native runner to smoke-test it on"
+        if platform not in NATIVE_RUNNERS:
+            raise PolicyError(f"release.yml publishes {platform}, which has no native runner to smoke-test it on")
     smoke = [body for body in found.values() if re.search(r"^    needs:[ \t]*\[?[ \t]*publish[ \t]*\]?[ \t]*$", body, re.MULTILINE)]
-    assert len(smoke) == 1, f"release.yml must have one job with `needs: publish` that runs each published platform image; found {len(smoke)}"
+    if len(smoke) != 1:
+        raise PolicyError(f"release.yml must have one job with `needs: publish` that runs each published platform image; found {len(smoke)}")
     body = smoke[0]
-    assert re.search(r"^    runs-on:[ \t]*\$\{\{ matrix\.runner \}\}[ \t]*$", body, re.MULTILINE), "the smoke job must run on its matrix runner"
+    if not (re.search(r"^    runs-on:[ \t]*\$\{\{ matrix\.runner \}\}[ \t]*$", body, re.MULTILINE)):
+        raise PolicyError("the smoke job must run on its matrix runner")
     entries = re.findall(r"^          - platform:[ \t]*(\S+)[ \t]*\n            runner:[ \t]*(\S+)[ \t]*$", body, re.MULTILINE)
     runners = dict(entries)
-    assert len(runners) == len(entries), "the smoke matrix lists a platform more than once"
+    if len(runners) != len(entries):
+        raise PolicyError("the smoke matrix lists a platform more than once")
     for platform in platforms:
-        assert platform in runners, f"the smoke matrix does not run the published {platform} image"
-        assert runners[platform] == NATIVE_RUNNERS[platform], (
-            f"the smoke matrix must run {platform} on its native runner {NATIVE_RUNNERS[platform]}, not {runners[platform]}"
-        )
-    assert sorted(runners) == sorted(platforms), (
-        f"the smoke matrix runs {', '.join(sorted(runners))} but the release publishes {', '.join(platforms)}"
-    )
-    assert "python3 scripts/release_smoke.py platform-digest" in body, "the smoke job must resolve the published tag to each platform's image digest"
-    assert re.search(r"^          IMAGE:[ \t]*\$\{\{ steps\.[A-Za-z0-9_-]+\.outputs\.reference \}\}[ \t]*$", body, re.MULTILINE), (
-        "the smoke job must run the published platform image by digest (IMAGE: ${{ steps.<id>.outputs.reference }})"
-    )
-    assert re.search(r'^          SKIP_BUILD:[ \t]*"1"[ \t]*$', body, re.MULTILINE), (
-        'the smoke job must run the published image, not rebuild it (SKIP_BUILD: "1")'
-    )
-    assert re.search(r"^        run:[ \t]*bash scripts/smoke-image\.sh[ \t]*$", body, re.MULTILINE), "the smoke job must run scripts/smoke-image.sh"
+        if platform not in runners:
+            raise PolicyError(f"the smoke matrix does not run the published {platform} image")
+        if runners[platform] != NATIVE_RUNNERS[platform]:
+            raise PolicyError(f"the smoke matrix must run {platform} on its native runner {NATIVE_RUNNERS[platform]}, not {runners[platform]}")
+    if sorted(runners) != sorted(platforms):
+        raise PolicyError(f"the smoke matrix runs {', '.join(sorted(runners))} but the release publishes {', '.join(platforms)}")
+    if "python3 scripts/release_smoke.py platform-digest" not in body:
+        raise PolicyError("the smoke job must resolve the published tag to each platform's image digest")
+    if not (re.search(r"^          IMAGE:[ \t]*\$\{\{ steps\.[A-Za-z0-9_-]+\.outputs\.reference \}\}[ \t]*$", body, re.MULTILINE)):
+        raise PolicyError("the smoke job must run the published platform image by digest (IMAGE: ${{ steps.<id>.outputs.reference }})")
+    if not (re.search(r'^          SKIP_BUILD:[ \t]*"1"[ \t]*$', body, re.MULTILINE)):
+        raise PolicyError('the smoke job must run the published image, not rebuild it (SKIP_BUILD: "1")')
+    if not (re.search(r"^        run:[ \t]*bash scripts/smoke-image\.sh[ \t]*$", body, re.MULTILINE)):
+        raise PolicyError("the smoke job must run scripts/smoke-image.sh")
     # smoke-image.sh refuses an image that is not present locally, so the job must download the exact
     # digest it is about to test, in a step before the smoke step, and fail if that download fails.
     pull = re.search(
@@ -107,10 +120,10 @@ def check_workflow(workflow: str) -> list[str]:
         body,
         re.MULTILINE,
     )
-    assert pull and 'docker pull --quiet "${IMAGE}"' in pull["script"] and "exit 1" in pull["script"], (
-        'the smoke job must download the published image by digest (docker pull --quiet "${IMAGE}") and fail the job if it cannot'
-    )
-    assert pull.start() < body.index("bash scripts/smoke-image.sh"), "the smoke job must download the published image before it runs the smoke script"
+    if not (pull and 'docker pull --quiet "${IMAGE}"' in pull["script"] and "exit 1" in pull["script"]):
+        raise PolicyError('the smoke job must download the published image by digest (docker pull --quiet "${IMAGE}") and fail the job if it cannot')
+    if not (pull.start() < body.index("bash scripts/smoke-image.sh")):
+        raise PolicyError("the smoke job must download the published image before it runs the smoke script")
     # smoke-image.sh downloads nothing, not even the base it compares with, so the job downloads the
     # base (named by the tagged checkout) in a step of its own, with a clear error, before the smoke step.
     base = (
@@ -118,30 +131,24 @@ def check_workflow(workflow: str) -> list[str]:
         if "Download the base image" in body
         else None
     )
-    assert base and 'docker pull --quiet "${base}"' in base["script"] and "exit 1" in base["script"], (
-        'the smoke job must download the base image (docker pull --quiet "${base}") in its own step and fail the job if it cannot'
-    )
-    assert body.index("Download the base image") < body.index("bash scripts/smoke-image.sh"), (
-        "the smoke job must download the base image before it runs the smoke script"
-    )
+    if not (base and 'docker pull --quiet "${base}"' in base["script"] and "exit 1" in base["script"]):
+        raise PolicyError('the smoke job must download the base image (docker pull --quiet "${base}") in its own step and fail the job if it cannot')
+    if not (body.index("Download the base image") < body.index("bash scripts/smoke-image.sh")):
+        raise PolicyError("the smoke job must download the base image before it runs the smoke script")
     # A by-hand run of an already published tag must stay read-only and must not publish.
-    assert re.search(r"^    permissions:\n      contents: read\n      packages: read\n", body, re.MULTILINE), (
-        "the smoke job must have only contents: read and packages: read"
-    )
-    assert re.search(r"^    if:[ \t]*github\.event_name == 'push'[ \t]*$", found["publish"], re.MULTILINE), (
-        "the publish job must run only for a pushed tag, so a by-hand run publishes nothing"
-    )
-    assert not re.search(r"^  (?:contents|packages|id-token|attestations):[ \t]*write", workflow.split("\njobs:", 1)[0], re.MULTILINE), (
-        "workflow-level permissions must stay read-only; the publish job asks for its own write permissions"
-    )
+    if not (re.search(r"^    permissions:\n      contents: read\n      packages: read\n", body, re.MULTILINE)):
+        raise PolicyError("the smoke job must have only contents: read and packages: read")
+    if not re.search(r"^    if:[ \t]*github\.event_name == 'push'[ \t]*$", found["publish"], re.MULTILINE):
+        raise PolicyError("the publish job must run only for a pushed tag, so a by-hand run publishes nothing")
+    if re.search(r"^  (?:contents|packages|id-token|attestations):[ \t]*write", workflow.split("\njobs:", 1)[0], re.MULTILINE):
+        raise PolicyError("workflow-level permissions must stay read-only; the publish job asks for its own write permissions")
     runs = re.findall(r"^        run:.*(?:\n(?:          .*|[ \t]*))*", body, re.MULTILINE)
-    assert not any("${{" in run for run in runs), "no run script may interpolate an expression; pass values through env"
-    assert "workflow_dispatch" in workflow.split("\njobs:", 1)[0] and "^v[0-9]+[.][0-9]+[.][0-9]+$" in body, (
-        "a by-hand run must validate its tag input against ^v[0-9]+[.][0-9]+[.][0-9]+$"
-    )
-    assert re.search(r"^        working-directory:[ \t]*tagged[ \t]*$", body, re.MULTILINE), (
-        "the smoke script must run from the tagged source, which knows the base that tag was built on"
-    )
+    if any("${{" in run for run in runs):
+        raise PolicyError("no run script may interpolate an expression; pass values through env")
+    if not ("workflow_dispatch" in workflow.split("\njobs:", 1)[0] and "^v[0-9]+[.][0-9]+[.][0-9]+$" in body):
+        raise PolicyError("a by-hand run must validate its tag input against ^v[0-9]+[.][0-9]+[.][0-9]+$")
+    if not (re.search(r"^        working-directory:[ \t]*tagged[ \t]*$", body, re.MULTILINE)):
+        raise PolicyError("the smoke script must run from the tagged source, which knows the base that tag was built on")
     return platforms
 
 
@@ -158,4 +165,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(policy.run(main, sys.argv[1:]))
